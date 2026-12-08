@@ -1,0 +1,368 @@
+"""Chat API routes: conversations, LangGraph execution, SSE streaming, and feedback."""
+
+import json
+import queue
+import threading
+import time
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.responses import StreamingResponse
+from langgraph.checkpoint.memory import MemorySaver
+from sqlalchemy.orm import Session
+
+from app.agents.graph import build_copilot_graph
+from app.agents.llm import GroqCompatibleLLMProvider, LLMProvider
+from app.agents.tavily_client import TavilySearchClient
+from app.api.routes.knowledge import get_hybrid_retriever
+from app.auth.dependencies import get_current_user
+from app.database.session import get_db
+from app.models.conversation import ChatMessage, Conversation
+from app.models.user import User, UserRole
+from app.rag.retriever import HybridRetriever
+from app.services.audit_service import record_audit_event
+from app.schemas.auth import MessageResponse
+from app.schemas.chat import (
+    ChatMessageOut,
+    ChatMessageRequest,
+    ChatStatusOut,
+    ConversationCreateRequest,
+    ConversationOut,
+    FeedbackRequest,
+)
+
+router = APIRouter(prefix="/chat", tags=["chat"])
+
+_shared_checkpointer = MemorySaver()
+
+
+def get_llm_provider() -> LLMProvider:
+    """Dependency provider for LLMProvider (overridable in tests)."""
+    return GroqCompatibleLLMProvider()
+
+
+def get_tavily_client() -> TavilySearchClient:
+    """Dependency provider for TavilySearchClient (overridable in tests)."""
+    return TavilySearchClient()
+
+
+def _serialize_message(msg: ChatMessage, user: User) -> ChatMessageOut:
+    out = ChatMessageOut.model_validate(msg)
+    # Keep internal agent trace hidden from employees; expose to support_agent and admin
+    if user.role == UserRole.EMPLOYEE:
+        out.workflow_trace = None
+    return out
+
+
+def _get_owned_conversation(db: Session, conversation_id: str, user: User) -> Conversation:
+    conv = (
+        db.query(Conversation)
+        .filter(
+            Conversation.id == conversation_id,
+            Conversation.organization_id == user.organization_id,
+            Conversation.user_id == user.id,
+        )
+        .first()
+    )
+    if conv is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
+    return conv
+
+
+def _run_copilot_turn(
+    *,
+    db: Session,
+    conv: Conversation,
+    user: User,
+    question: str,
+    retriever: HybridRetriever,
+    llm: LLMProvider,
+    tavily: TavilySearchClient,
+    progress_cb: Any = None,
+) -> ChatMessage:
+    user_msg = ChatMessage(
+        conversation_id=conv.id,
+        organization_id=user.organization_id,
+        user_id=user.id,
+        role="user",
+        content=question.strip(),
+    )
+    db.add(user_msg)
+    if conv.title == "New IT Support Chat":
+        conv.title = question.strip()[:80]
+    db.flush()
+
+    t0 = time.perf_counter()
+    graph = build_copilot_graph(
+        db=db,
+        retriever=retriever,
+        llm=llm,
+        tavily=tavily,
+        checkpointer=_shared_checkpointer,
+        progress_cb=progress_cb,
+    )
+    thread_id = f"{user.organization_id}:{user.id}:{conv.id}"
+    final_state = graph.invoke(
+        {
+            "organization_id": user.organization_id,
+            "user_id": user.id,
+            "user_role": user.role.value,
+            "conversation_id": conv.id,
+            "thread_id": thread_id,
+            "original_question": question.strip(),
+            "workflow_trace": [],
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+        },
+        config={"configurable": {"thread_id": thread_id}},
+    )
+    latency_ms = int((time.perf_counter() - t0) * 1000)
+
+    assistant_msg = ChatMessage(
+        conversation_id=conv.id,
+        organization_id=user.organization_id,
+        user_id=user.id,
+        role="assistant",
+        content=str(final_state.get("answer") or ""),
+        source_used=final_state.get("source_used"),
+        citations=list(final_state.get("citations") or []),
+        verification_status=final_state.get("verification_status"),
+        verification_reasons=list(final_state.get("verification_reasons") or []),
+        issue_category=final_state.get("issue_category"),
+        suggested_priority=final_state.get("issue_priority"),
+        needs_clarification=bool(final_state.get("needs_clarification", False)),
+        suggested_next_step=final_state.get("suggested_next_step"),
+        ticket_draft=final_state.get("ticket_draft"),
+        workflow_trace=list(final_state.get("workflow_trace") or []),
+        model_name=final_state.get("model_name"),
+        prompt_tokens=final_state.get("prompt_tokens") or None,
+        completion_tokens=final_state.get("completion_tokens") or None,
+        latency_ms=latency_ms,
+    )
+    db.add(assistant_msg)
+    db.commit()
+    db.refresh(assistant_msg)
+    return assistant_msg
+
+
+@router.get("/status", response_model=ChatStatusOut)
+async def get_chat_status(
+    _current_user: User = Depends(get_current_user),
+    llm: LLMProvider = Depends(get_llm_provider),
+    tavily: TavilySearchClient = Depends(get_tavily_client),
+) -> ChatStatusOut:
+    """Report whether LLM and Tavily integrations are configured."""
+    return ChatStatusOut(
+        llm_configured=llm.is_configured,
+        llm_model=llm.model_name,
+        tavily_configured=tavily.is_configured,
+    )
+
+
+@router.get("/conversations", response_model=list[ConversationOut])
+async def list_conversations(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[ConversationOut]:
+    """List the current user's conversations within their organization."""
+    rows = (
+        db.query(Conversation)
+        .filter(
+            Conversation.organization_id == current_user.organization_id,
+            Conversation.user_id == current_user.id,
+        )
+        .order_by(Conversation.updated_at.desc())
+        .limit(50)
+        .all()
+    )
+    return [ConversationOut.model_validate(c) for c in rows]
+
+
+@router.post("/conversations", response_model=ConversationOut, status_code=status.HTTP_201_CREATED)
+async def create_conversation(
+    payload: ConversationCreateRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ConversationOut:
+    """Create a new support conversation."""
+    conv = Conversation(
+        organization_id=current_user.organization_id,
+        user_id=current_user.id,
+        title=payload.title.strip(),
+    )
+    db.add(conv)
+    db.commit()
+    db.refresh(conv)
+    return ConversationOut.model_validate(conv)
+
+
+@router.delete("/conversations", response_model=MessageResponse)
+async def delete_all_conversations(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> MessageResponse:
+    """Delete all conversations owned by the current user."""
+    convs = (
+        db.query(Conversation)
+        .filter(
+            Conversation.organization_id == current_user.organization_id,
+            Conversation.user_id == current_user.id,
+        )
+        .all()
+    )
+    count = len(convs)
+    for conv in convs:
+        db.delete(conv)
+    record_audit_event(
+        db,
+        organization_id=current_user.organization_id,
+        actor_id=current_user.id,
+        actor_email=current_user.email,
+        action="conversation.deleted_all",
+        resource_type="conversation",
+        resource_id=None,
+        details={"deleted_count": count},
+        commit=True,
+    )
+    return MessageResponse(detail=f"Deleted {count} conversation(s)")
+
+
+@router.delete("/conversations/{conversation_id}", response_model=MessageResponse)
+async def delete_conversation(
+    conversation_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> MessageResponse:
+    """Delete an owned conversation and its messages."""
+    conv = _get_owned_conversation(db, conversation_id, current_user)
+    title = conv.title
+    db.delete(conv)
+    record_audit_event(
+        db,
+        organization_id=current_user.organization_id,
+        actor_id=current_user.id,
+        actor_email=current_user.email,
+        action="conversation.deleted",
+        resource_type="conversation",
+        resource_id=conversation_id,
+        details={"title": title},
+        commit=True,
+    )
+    return MessageResponse(detail="Conversation deleted")
+
+
+@router.get("/conversations/{conversation_id}/messages", response_model=list[ChatMessageOut])
+async def list_conversation_messages(
+    conversation_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[ChatMessageOut]:
+    """Return all messages in an owned conversation."""
+    conv = _get_owned_conversation(db, conversation_id, current_user)
+    rows = (
+        db.query(ChatMessage)
+        .filter(ChatMessage.conversation_id == conv.id)
+        .order_by(ChatMessage.created_at.asc())
+        .all()
+    )
+    return [_serialize_message(m, current_user) for m in rows]
+
+
+@router.post("/conversations/{conversation_id}/messages", response_model=ChatMessageOut)
+async def send_chat_message(
+    conversation_id: str,
+    payload: ChatMessageRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    retriever: HybridRetriever = Depends(get_hybrid_retriever),
+    llm: LLMProvider = Depends(get_llm_provider),
+    tavily: TavilySearchClient = Depends(get_tavily_client),
+) -> ChatMessageOut:
+    """Execute the LangGraph Agentic RAG workflow and persist the response."""
+    conv = _get_owned_conversation(db, conversation_id, current_user)
+    assistant_msg = _run_copilot_turn(
+        db=db,
+        conv=conv,
+        user=current_user,
+        question=payload.message,
+        retriever=retriever,
+        llm=llm,
+        tavily=tavily,
+    )
+    return _serialize_message(assistant_msg, current_user)
+
+
+@router.post("/conversations/{conversation_id}/stream")
+async def stream_chat_message(
+    conversation_id: str,
+    payload: ChatMessageRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    retriever: HybridRetriever = Depends(get_hybrid_retriever),
+    llm: LLMProvider = Depends(get_llm_provider),
+    tavily: TavilySearchClient = Depends(get_tavily_client),
+) -> StreamingResponse:
+    """Stream safe progress events via SSE and emit the final persisted message."""
+    conv = _get_owned_conversation(db, conversation_id, current_user)
+    event_queue: queue.Queue[dict[str, Any] | None] = queue.Queue()
+
+    def _progress(stage: str, message: str) -> None:
+        event_queue.put({"event": "progress", "data": {"stage": stage, "message": message}})
+
+    def _worker() -> None:
+        try:
+            msg = _run_copilot_turn(
+                db=db,
+                conv=conv,
+                user=current_user,
+                question=payload.message,
+                retriever=retriever,
+                llm=llm,
+                tavily=tavily,
+                progress_cb=_progress,
+            )
+            serialized = _serialize_message(msg, current_user).model_dump(mode="json")
+            event_queue.put({"event": "complete", "data": serialized})
+        except Exception as exc:
+            event_queue.put({"event": "error", "data": {"detail": str(exc)}})
+        finally:
+            event_queue.put(None)
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+    def _event_stream():
+        while True:
+            item = event_queue.get()
+            if item is None:
+                break
+            yield f"event: {item['event']}\ndata: {json.dumps(item['data'])}\n\n"
+
+    return StreamingResponse(_event_stream(), media_type="text/event-stream")
+
+
+@router.post("/messages/{message_id}/feedback", response_model=ChatMessageOut)
+async def submit_message_feedback(
+    message_id: str,
+    payload: FeedbackRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ChatMessageOut:
+    """Record employee thumbs-up/down feedback on an owned assistant message."""
+    msg = (
+        db.query(ChatMessage)
+        .filter(
+            ChatMessage.id == message_id,
+            ChatMessage.organization_id == current_user.organization_id,
+            ChatMessage.user_id == current_user.id,
+            ChatMessage.role == "assistant",
+        )
+        .first()
+    )
+    if msg is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Message not found")
+
+    msg.feedback_rating = payload.rating
+    msg.feedback_comment = payload.comment
+    db.commit()
+    db.refresh(msg)
+    return _serialize_message(msg, current_user)
