@@ -1,0 +1,47 @@
+{
+  "timestamp": "2026-12-07T15:46:17.109834+00:00",
+  "dataset": "questions.jsonl",
+  "total_questions": 100,
+  "top_k": 5,
+  "embedding_model": "sentence-transformers/all-MiniLM-L6-v2",
+  "cross_encoder_enabled": false,
+  "vector_store_backend": "chroma",
+  "metrics": {
+    "bm25": {
+      "mode": "bm25",
+      "in_scope_queries": 76,
+      "recall_at_k": 1.0,
+      "precision_at_k": 0.3792,
+      "hit_at_1": 1.0,
+      "hit_at_3": 1.0,
+      "hit_at_5": 1.0,
+      "mrr": 1.0,
+      "median_latency_ms": 1.73,
+      "p95_latency_ms": 2.08
+    },
+    "dense": {
+      "mode": "dense",
+      "in_scope_queries": 76,
+      "recall_at_k": 1.0,
+      "precision_at_k": 0.3447,
+      "hit_at_1": 0.9605,
+      "hit_at_3": 1.0,
+      "hit_at_5": 1.0,
+      "mrr": 0.9803,
+      "median_latency_ms": 18.81,
+      "p95_latency_ms": 22.8
+    },
+    "hybrid": {
+      "mode": "hybrid",
+      "in_scope_queries": 76,
+      "recall_at_k": 1.0,
+      "precision_at_k": 0.3263,
+      "hit_at_1": 1.0,
+      "hit_at_3": 1.0,
+      "hit_at_5": 1.0,
+      "mrr": 1.0,
+      "median_latency_ms": 30.36,
+      "p95_latency_ms": 58.11
+    }
+  }
+}
