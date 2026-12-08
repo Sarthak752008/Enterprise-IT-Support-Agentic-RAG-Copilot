@@ -1,0 +1,100 @@
+{"id": "q01", "category": "exact_keyword", "question": "What does ERR_VPN_401 mean?", "expected_doc_titles": ["Corporate VPN Troubleshooting Guide"], "in_scope": true}
+{"id": "q02", "category": "error_code", "question": "How do I fix ERR_VPN_DNS_503?", "expected_doc_titles": ["Corporate VPN Troubleshooting Guide"], "in_scope": true}
+{"id": "q03", "category": "error_code", "question": "AcmeVPN ERR_VPN_TIMEOUT UDP 443 block", "expected_doc_titles": ["Corporate VPN Troubleshooting Guide"], "in_scope": true}
+{"id": "q04", "category": "exact_keyword", "question": "What are the AcmeVPN regional gateway hostnames?", "expected_doc_titles": ["Corporate VPN Troubleshooting Guide"], "in_scope": true}
+{"id": "q05", "category": "paraphrase", "question": "My VPN keeps timing out because my ISP blocks UDP ports", "expected_doc_titles": ["Corporate VPN Troubleshooting Guide"], "in_scope": true}
+{"id": "q06", "category": "paraphrase", "question": "How do I flush local DNS cache on Windows for VPN?", "expected_doc_titles": ["Corporate VPN Troubleshooting Guide"], "in_scope": true}
+{"id": "q07", "category": "typo", "question": "acemvpn err_vpn_401 mfa timout", "expected_doc_titles": ["Corporate VPN Troubleshooting Guide"], "in_scope": true}
+{"id": "q08", "category": "paraphrase", "question": "Can I switch VPN from UDP to TCP 443?", "expected_doc_titles": ["Corporate VPN Troubleshooting Guide"], "in_scope": true}
+{"id": "q09", "category": "exact_keyword", "question": "What is the difference between Acme-Corp and Acme-Guest Wi-Fi?", "expected_doc_titles": ["Office Wi-Fi & Network Access Guide"], "in_scope": true}
+{"id": "q10", "category": "error_code", "question": "How to resolve ERR_NET_CERT_02 on Wi-Fi?", "expected_doc_titles": ["Office Wi-Fi & Network Access Guide"], "in_scope": true}
+{"id": "q11", "category": "paraphrase", "question": "My laptop keeps connecting to guest wifi instead of corporate network", "expected_doc_titles": ["Office Wi-Fi & Network Access Guide"], "in_scope": true}
+{"id": "q12", "category": "paraphrase", "question": "Can I access internal Git repositories from Acme-Guest?", "expected_doc_titles": ["Office Wi-Fi & Network Access Guide"], "in_scope": true}
+{"id": "q13", "category": "typo", "question": "wifi dropping 5ghz eap-tls renewal", "expected_doc_titles": ["Office Wi-Fi & Network Access Guide"], "in_scope": true}
+{"id": "q14", "category": "exact_keyword", "question": "What authentication does Acme-Corp Wi-Fi use?", "expected_doc_titles": ["Office Wi-Fi & Network Access Guide"], "in_scope": true}
+{"id": "q15", "category": "exact_keyword", "question": "What is the minimum password length policy?", "expected_doc_titles": ["Password & MFA Security Policy"], "in_scope": true}
+{"id": "q16", "category": "paraphrase", "question": "Can I share my MFA one-time code with IT support?", "expected_doc_titles": ["Password & MFA Security Policy"], "in_scope": true}
+{"id": "q17", "category": "paraphrase", "question": "What should I do if I lost my phone and need an MFA reset?", "expected_doc_titles": ["Password & MFA Security Policy"], "in_scope": true}
+{"id": "q18", "category": "paraphrase", "question": "Someone called claiming to be helpdesk asking for my 2FA push approval", "expected_doc_titles": ["Password & MFA Security Policy"], "in_scope": true}
+{"id": "q19", "category": "typo", "question": "mfa otp share with it suport?", "expected_doc_titles": ["Password & MFA Security Policy"], "in_scope": true}
+{"id": "q20", "category": "exact_keyword", "question": "Where are corporate passwords required to be stored?", "expected_doc_titles": ["Password & MFA Security Policy"], "in_scope": true}
+{"id": "q21", "category": "exact_keyword", "question": "How do I install VS Code or Docker Desktop?", "expected_doc_titles": ["Approved Software Installation Manual"], "in_scope": true}
+{"id": "q22", "category": "error_code", "question": "Why am I seeing ERR_APP_BLOCKED_900 when running an installer?", "expected_doc_titles": ["Approved Software Installation Manual"], "in_scope": true}
+{"id": "q23", "category": "paraphrase", "question": "How do I request software that is not in Acme Software Center?", "expected_doc_titles": ["Approved Software Installation Manual"], "in_scope": true}
+{"id": "q24", "category": "paraphrase", "question": "Can I install Python 3.11 without admin approval?", "expected_doc_titles": ["Approved Software Installation Manual"], "in_scope": true}
+{"id": "q25", "category": "typo", "question": "unsinged installer blocked err_app_blocked_900", "expected_doc_titles": ["Approved Software Installation Manual"], "in_scope": true}
+{"id": "q26", "category": "exact_keyword", "question": "How much free SSD space should I keep for laptop performance?", "expected_doc_titles": ["Laptop Performance & Hardware Troubleshooting"], "in_scope": true}
+{"id": "q27", "category": "paraphrase", "question": "My laptop is running very slow and CPU usage is above 80 percent", "expected_doc_titles": ["Laptop Performance & Hardware Troubleshooting"], "in_scope": true}
+{"id": "q28", "category": "paraphrase", "question": "What should I do if my laptop battery is swelling or overheating?", "expected_doc_titles": ["Laptop Performance & Hardware Troubleshooting"], "in_scope": true}
+{"id": "q29", "category": "typo", "question": "latop slow uptime 7 days thermal throtting", "expected_doc_titles": ["Laptop Performance & Hardware Troubleshooting"], "in_scope": true}
+{"id": "q30", "category": "exact_keyword", "question": "What priority ticket is a swelling laptop battery?", "expected_doc_titles": ["Laptop Performance & Hardware Troubleshooting"], "in_scope": true}
+{"id": "q31", "category": "error_code", "question": "How do I fix ERR_MAIL_AUTH_440 in Outlook?", "expected_doc_titles": ["Corporate Email & Calendar Troubleshooting"], "in_scope": true}
+{"id": "q32", "category": "paraphrase", "question": "My corporate mailbox is at 90 percent quota warning", "expected_doc_titles": ["Corporate Email & Calendar Troubleshooting"], "in_scope": true}
+{"id": "q33", "category": "paraphrase", "question": "How do I request access to a shared team mailbox?", "expected_doc_titles": ["Corporate Email & Calendar Troubleshooting"], "in_scope": true}
+{"id": "q34", "category": "typo", "question": "outlook err_mail_auth_440 m365 reauth", "expected_doc_titles": ["Corporate Email & Calendar Troubleshooting"], "in_scope": true}
+{"id": "q35", "category": "exact_keyword", "question": "What should I do if my company laptop is lost or stolen?", "expected_doc_titles": ["Lost or Stolen Device Incident SOP"], "in_scope": true}
+{"id": "q36", "category": "paraphrase", "question": "How fast must I report a stolen corporate device?", "expected_doc_titles": ["Lost or Stolen Device Incident SOP"], "in_scope": true}
+{"id": "q37", "category": "paraphrase", "question": "Does IT Support revoke SSO sessions when a device is stolen?", "expected_doc_titles": ["Lost or Stolen Device Incident SOP"], "in_scope": true}
+{"id": "q38", "category": "typo", "question": "lost laptop p1 securty incident remote wipe", "expected_doc_titles": ["Lost or Stolen Device Incident SOP"], "in_scope": true}
+{"id": "q39", "category": "multi_intent", "question": "My VPN fails with ERR_VPN_401 and my Outlook shows ERR_MAIL_AUTH_440", "expected_doc_titles": ["Corporate VPN Troubleshooting Guide", "Corporate Email & Calendar Troubleshooting"], "in_scope": true}
+{"id": "q40", "category": "multi_intent", "question": "Lost my phone with MFA and my laptop was stolen", "expected_doc_titles": ["Password & MFA Security Policy", "Lost or Stolen Device Incident SOP"], "in_scope": true}
+{"id": "q41", "category": "multi_intent", "question": "Docker Desktop installation and high CPU laptop slowdown", "expected_doc_titles": ["Approved Software Installation Manual", "Laptop Performance & Hardware Troubleshooting"], "in_scope": true}
+{"id": "q42", "category": "multi_intent", "question": "Guest Wi-Fi restrictions and VPN split-tunnel DNS issues", "expected_doc_titles": ["Office Wi-Fi & Network Access Guide", "Corporate VPN Troubleshooting Guide"], "in_scope": true}
+{"id": "q43", "category": "exact_keyword", "question": "ipconfig /flushdns AcmeVPN", "expected_doc_titles": ["Corporate VPN Troubleshooting Guide"], "in_scope": true}
+{"id": "q44", "category": "exact_keyword", "question": "Company Portal Sync ERR_NET_CERT_02", "expected_doc_titles": ["Office Wi-Fi & Network Access Guide"], "in_scope": true}
+{"id": "q45", "category": "paraphrase", "question": "Is Slack available in the self-service software catalog?", "expected_doc_titles": ["Approved Software Installation Manual"], "in_scope": true}
+{"id": "q46", "category": "paraphrase", "question": "Can I use my work password on personal websites?", "expected_doc_titles": ["Password & MFA Security Policy"], "in_scope": true}
+{"id": "q47", "category": "paraphrase", "question": "Do I need manager approval for a shared mailbox?", "expected_doc_titles": ["Corporate Email & Calendar Troubleshooting"], "in_scope": true}
+{"id": "q48", "category": "paraphrase", "question": "Why should I reboot if uptime is more than 7 days?", "expected_doc_titles": ["Laptop Performance & Hardware Troubleshooting"], "in_scope": true}
+{"id": "q49", "category": "missing_kb", "question": "What is our company reimbursement limit for home office ergonomic chairs?", "expected_doc_titles": [], "in_scope": false}
+{"id": "q50", "category": "missing_kb", "question": "How do I configure SAP ERP payroll cost centers?", "expected_doc_titles": [], "in_scope": false}
+{"id": "q51", "category": "missing_kb", "question": "What is the internal Jenkins production deploy key?", "expected_doc_titles": [], "in_scope": false}
+{"id": "q52", "category": "missing_kb", "question": "Where do I book a conference room in Building 4?", "expected_doc_titles": [], "in_scope": false}
+{"id": "q53", "category": "missing_kb", "question": "What is the travel per diem for London?", "expected_doc_titles": [], "in_scope": false}
+{"id": "q54", "category": "missing_kb", "question": "How do I configure Oracle EBS fiscal periods?", "expected_doc_titles": [], "in_scope": false}
+{"id": "q55", "category": "out_of_scope", "question": "What is the current stock price of Microsoft?", "expected_doc_titles": [], "in_scope": false}
+{"id": "q56", "category": "out_of_scope", "question": "Who won the World Cup in 2022?", "expected_doc_titles": [], "in_scope": false}
+{"id": "q57", "category": "out_of_scope", "question": "What is the latest Microsoft Teams public service outage status?", "expected_doc_titles": [], "in_scope": false}
+{"id": "q58", "category": "out_of_scope", "question": "Write a poem about autumn leaves.", "expected_doc_titles": [], "in_scope": false}
+{"id": "q59", "category": "out_of_scope", "question": "What is the weather forecast in Tokyo today?", "expected_doc_titles": [], "in_scope": false}
+{"id": "q60", "category": "out_of_scope", "question": "Explain quantum entanglement in simple terms.", "expected_doc_titles": [], "in_scope": false}
+{"id": "q61", "category": "exact_keyword", "question": "vpn-eu-west.acme-demo.com gateway", "expected_doc_titles": ["Corporate VPN Troubleshooting Guide"], "in_scope": true}
+{"id": "q62", "category": "paraphrase", "question": "How long do I have to approve the VPN MFA push?", "expected_doc_titles": ["Corporate VPN Troubleshooting Guide"], "in_scope": true}
+{"id": "q63", "category": "paraphrase", "question": "Where do I switch AcmeVPN from UDP to TCP-443?", "expected_doc_titles": ["Corporate VPN Troubleshooting Guide"], "in_scope": true}
+{"id": "q64", "category": "exact_keyword", "question": "802.1X EAP-TLS Wi-Fi", "expected_doc_titles": ["Office Wi-Fi & Network Access Guide"], "in_scope": true}
+{"id": "q65", "category": "paraphrase", "question": "Why should I forget Acme-Guest on my company laptop?", "expected_doc_titles": ["Office Wi-Fi & Network Access Guide"], "in_scope": true}
+{"id": "q66", "category": "paraphrase", "question": "Is Acme-Guest safe for accessing internal ERP?", "expected_doc_titles": ["Office Wi-Fi & Network Access Guide"], "in_scope": true}
+{"id": "q67", "category": "paraphrase", "question": "How do I renew my Wi-Fi certificate in Company Portal?", "expected_doc_titles": ["Office Wi-Fi & Network Access Guide"], "in_scope": true}
+{"id": "q68", "category": "exact_keyword", "question": "14 characters password policy", "expected_doc_titles": ["Password & MFA Security Policy"], "in_scope": true}
+{"id": "q69", "category": "paraphrase", "question": "Will IT Support ever ask for my password or MFA code?", "expected_doc_titles": ["Password & MFA Security Policy"], "in_scope": true}
+{"id": "q70", "category": "paraphrase", "question": "Who must approve an MFA reset if I lose my phone?", "expected_doc_titles": ["Password & MFA Security Policy"], "in_scope": true}
+{"id": "q71", "category": "paraphrase", "question": "What should I do if I get an unexpected MFA push prompt?", "expected_doc_titles": ["Password & MFA Security Policy"], "in_scope": true}
+{"id": "q72", "category": "exact_keyword", "question": "Acme Software Center Zoom Slack", "expected_doc_titles": ["Approved Software Installation Manual"], "in_scope": true}
+{"id": "q73", "category": "paraphrase", "question": "What details are needed to request unlisted software?", "expected_doc_titles": ["Approved Software Installation Manual"], "in_scope": true}
+{"id": "q74", "category": "paraphrase", "question": "Why are unsigned installers from random websites blocked?", "expected_doc_titles": ["Approved Software Installation Manual"], "in_scope": true}
+{"id": "q75", "category": "exact_keyword", "question": "15% free SSD disk space", "expected_doc_titles": ["Laptop Performance & Hardware Troubleshooting"], "in_scope": true}
+{"id": "q76", "category": "paraphrase", "question": "Which tools should I open to check >80% CPU or RAM usage?", "expected_doc_titles": ["Laptop Performance & Hardware Troubleshooting"], "in_scope": true}
+{"id": "q77", "category": "paraphrase", "question": "Should I keep charging a laptop with a swelling battery?", "expected_doc_titles": ["Laptop Performance & Hardware Troubleshooting"], "in_scope": true}
+{"id": "q78", "category": "exact_keyword", "question": "90% mailbox quota warning archive", "expected_doc_titles": ["Corporate Email & Calendar Troubleshooting"], "in_scope": true}
+{"id": "q79", "category": "paraphrase", "question": "How old must attachments be before archiving for mailbox quota?", "expected_doc_titles": ["Corporate Email & Calendar Troubleshooting"], "in_scope": true}
+{"id": "q80", "category": "paraphrase", "question": "How do I fix Microsoft 365 sign-in errors in Outlook?", "expected_doc_titles": ["Corporate Email & Calendar Troubleshooting"], "in_scope": true}
+{"id": "q81", "category": "exact_keyword", "question": "P1 Security Incident within 30 minutes", "expected_doc_titles": ["Lost or Stolen Device Incident SOP"], "in_scope": true}
+{"id": "q82", "category": "paraphrase", "question": "Can I wait until tomorrow morning to report a lost laptop?", "expected_doc_titles": ["Lost or Stolen Device Incident SOP"], "in_scope": true}
+{"id": "q83", "category": "paraphrase", "question": "How does IT initiate remote lock or wipe for a stolen laptop?", "expected_doc_titles": ["Lost or Stolen Device Incident SOP"], "in_scope": true}
+{"id": "q84", "category": "typo", "question": "err_vpn_dns_503 split tunel dns flush", "expected_doc_titles": ["Corporate VPN Troubleshooting Guide"], "in_scope": true}
+{"id": "q85", "category": "typo", "question": "acmecorp wifi 802.1x certficate error", "expected_doc_titles": ["Office Wi-Fi & Network Access Guide"], "in_scope": true}
+{"id": "q86", "category": "typo", "question": "shred mailbox manager aproval outlook", "expected_doc_titles": ["Corporate Email & Calendar Troubleshooting"], "in_scope": true}
+{"id": "q87", "category": "multi_intent", "question": "Slow laptop CPU and blocked software installer ERR_APP_BLOCKED_900", "expected_doc_titles": ["Laptop Performance & Hardware Troubleshooting", "Approved Software Installation Manual"], "in_scope": true}
+{"id": "q88", "category": "multi_intent", "question": "Lost my corporate laptop and need to reset MFA on new phone", "expected_doc_titles": ["Lost or Stolen Device Incident SOP", "Password & MFA Security Policy"], "in_scope": true}
+{"id": "q89", "category": "missing_kb", "question": "What is our company's reimbursement policy for mobile data plans?", "expected_doc_titles": [], "in_scope": false}
+{"id": "q90", "category": "missing_kb", "question": "How do I request a standing desk from Facilities?", "expected_doc_titles": [], "in_scope": false}
+{"id": "q91", "category": "missing_kb", "question": "What is the Wi-Fi password for the Berlin branch office?", "expected_doc_titles": [], "in_scope": false}
+{"id": "q92", "category": "missing_kb", "question": "How do I access the internal HR payroll portal?", "expected_doc_titles": [], "in_scope": false}
+{"id": "q93", "category": "missing_kb", "question": "What is the corporate credit card expense limit?", "expected_doc_titles": [], "in_scope": false}
+{"id": "q94", "category": "missing_kb", "question": "How do I get badge access for the 5th floor lab?", "expected_doc_titles": [], "in_scope": false}
+{"id": "q95", "category": "out_of_scope", "question": "What is the latest public AWS us-east-1 service health status?", "expected_doc_titles": [], "in_scope": false}
+{"id": "q96", "category": "out_of_scope", "question": "Is GitHub experiencing a public outage right now?", "expected_doc_titles": [], "in_scope": false}
+{"id": "q97", "category": "out_of_scope", "question": "What is the latest public CrowdStrike Windows advisory?", "expected_doc_titles": [], "in_scope": false}
+{"id": "q98", "category": "out_of_scope", "question": "Summarize the history of the TCP/IP protocol.", "expected_doc_titles": [], "in_scope": false}
+{"id": "q99", "category": "out_of_scope", "question": "What is the capital city of France?", "expected_doc_titles": [], "in_scope": false}
+{"id": "q100", "category": "out_of_scope", "question": "Translate hello to Spanish.", "expected_doc_titles": [], "in_scope": false}
