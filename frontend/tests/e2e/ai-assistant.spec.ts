@@ -1,0 +1,87 @@
+import { expect, test } from "@playwright/test";
+import {
+  QA_EMPLOYEE,
+  QA_PASS,
+  assertCleanAudit,
+  attachAuditListeners,
+  loginAs,
+} from "./helpers";
+
+test.describe("AI Support Assistant & Conversations", () => {
+  test("greeting, IT query, streaming, feedback, conversation history & refresh persistence", async ({
+    page,
+  }) => {
+    const audit = attachAuditListeners(page);
+    await loginAs(page, QA_EMPLOYEE, QA_PASS, "/employee");
+
+    await page.getByRole("link", { name: "AI Support" }).first().click();
+    await page.waitForURL("**/employee/support");
+
+    // Start a fresh conversation and verify empty state
+    await page.getByRole("button", { name: "New Chat" }).first().click();
+    await expect(page.getByText("How can IT Support help you today?")).toBeVisible();
+
+    // Open & close Ingest Company Document modal
+    await page.getByRole("button", { name: "Ingest Company Document" }).first().click();
+    await expect(
+      page.getByRole("heading", { name: "Ingest Company Document" })
+    ).toBeVisible();
+    await expect(
+      page.getByText(
+        "Upload PDF, TXT, Markdown, or DOCX. The document is chunked, embedded, and indexed into Pinecone."
+      )
+    ).toBeVisible();
+    await expect(page.getByLabel("Admin API Key")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Index Document" })).toBeVisible();
+    await page.getByRole("button", { name: "Close modal" }).click();
+
+    // 1. Greeting route
+    const composer = page.getByLabel("Describe your IT issue");
+    await composer.fill("Hello");
+    await page.getByRole("button", { name: "Send" }).click();
+    await expect(page.getByText("Direct Response").first()).toBeVisible({
+      timeout: 35_000,
+    });
+
+    // 2. IT question (live Groq Private KB or honest degraded mode)
+    await composer.fill("How do I fix AcmeVPN error ERR_VPN_401?");
+    await page.getByRole("button", { name: "Send" }).click();
+    await expect(composer).toBeEnabled({
+      timeout: 35_000,
+    });
+    await expect(
+      page.getByRole("button", { name: "Helpful", exact: true }).nth(1)
+    ).toBeVisible();
+
+    // 3. Feedback thumbs up on the second assistant response
+    await page.getByRole("button", { name: "Helpful", exact: true }).nth(1).click();
+    await expect(page.getByText("Feedback recorded.")).toBeVisible();
+
+    // 4. Open collapsible Agent Trace panel and verify real LangGraph nodes
+    await page.getByRole("button", { name: "Agent Trace" }).click();
+    await expect(page.getByRole("heading", { name: "Agent Trace" })).toBeVisible();
+    await expect(page.getByText("KB Retrieval")).toBeVisible();
+    await expect(page.getByText("Evidence Grading")).toBeVisible();
+    await page.getByRole("button", { name: "Close Agent Trace" }).click();
+
+    // 5. Reload persists conversation & messages (no Refresh button)
+    await expect(page.getByRole("button", { name: "Refresh" })).toHaveCount(0);
+    await page.reload();
+    await expect(page.getByText("How do I fix AcmeVPN error ERR_VPN_401?").first()).toBeVisible();
+
+    // 6. My Conversations lists the thread and opens it with ?conv=
+    await page.getByRole("link", { name: "My Conversations" }).first().click();
+    await page.waitForURL("**/employee/conversations");
+    await expect(page.getByRole("link", { name: "Open Chat" }).first()).toBeVisible();
+    await page.getByRole("link", { name: "Open Chat" }).first().click();
+    await page.waitForURL("**/employee/support?conv=*");
+
+    // 7. Delete All Chats from AI Support with confirmation dialog
+    await page.getByRole("button", { name: "Delete All Chats" }).first().click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await page.getByRole("dialog").getByRole("button", { name: "Delete All Chats" }).click();
+    await expect(page.getByText("All chats deleted.")).toBeVisible();
+
+    assertCleanAudit(audit);
+  });
+});
