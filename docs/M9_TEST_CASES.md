@@ -1,0 +1,14 @@
+# Milestone 9 — Playwright Test Cases
+
+| Spec File | Test Case | Scope Covered |
+| :--- | :--- | :--- |
+| `frontend/tests/e2e/auth.spec.ts` | `empty validation, password toggle, invalid login, register, refresh persistence, and logout` | Empty form validation, show/hide password toggle, generic invalid login error, Employee self-registration, HttpOnly refresh persistence on reload, logout, and protected route redirect |
+| `frontend/tests/e2e/employee.spec.ts` | `all sidebar links, overview cards, profile, and refresh persistence` | All 6 Employee sidebar links (`/employee`, `/employee/support`, `/employee/tickets`, `/employee/knowledge`, `/employee/conversations`, `/employee/profile`), overview stats, and profile persistence |
+| `frontend/tests/e2e/knowledge-base.spec.ts` | `employee searches KB with valid, empty, and no-result queries` | Authorized guides list, hybrid search (`ERR_VPN_401`, `MFA one-time code`), empty reset, out-of-distribution query handling |
+| `frontend/tests/e2e/knowledge-base.spec.ts` | `support agent sees Retrieval Diagnostics panel` | Support-only Retrieval Diagnostics checkbox, BM25 candidates, Dense candidates, and timings |
+| `frontend/tests/e2e/ai-assistant.spec.ts` | `greeting, IT query, streaming, feedback, conversation history & refresh persistence` | Greeting direct route, IT query SSE streaming, thumbs-up feedback, reload persistence, and `/employee/conversations` |
+| `frontend/tests/e2e/tickets.spec.ts` | `draft reject, draft confirm, support claim/comment/resolve, employee public-only view & reopen` | Rejecting AI ticket draft, confirming AI ticket draft (`IT-xxxxxx`), Support Agent claim + internal note + public reply + resolve, Employee public-only visibility (internal note hidden) & reopen |
+| `frontend/tests/e2e/support.spec.ts` | `work queue filters, assigned tickets, SLA overview, and RBAC restriction` | Priority filter, My Assigned Tickets, SLA Overview P1–P4 targets, and Support Agent blocked from `/admin` |
+| `frontend/tests/e2e/admin.spec.ts` | `overview, user management, KB upload/dedup/reprocess/archive, analytics, audit logs, and SLA settings` | Admin Overview, Users & Roles, KB invalid `.exe` rejection, `.txt` upload, detail drawer, checksum deduplication, archive, Analytics, Audit Logs filtering, and SLA Policy save |
+| `frontend/tests/e2e/responsive.spec.ts` | `check overflow, mobile drawer, and capture screenshots across 6 viewports` | `1920x1080`, `1440x900`, `1366x768`, `768x1024`, `390x844`, `360x800` horizontal overflow checks, mobile drawer open/close, and screenshot capture |
+| `frontend/tests/e2e/accessibility.spec.ts` | `axe-core critical/serious check across portals and keyboard focus verification` | `@axe-core/playwright` scan on `/login` and 12 authenticated routes across all 3 portals + keyboard focus check |
