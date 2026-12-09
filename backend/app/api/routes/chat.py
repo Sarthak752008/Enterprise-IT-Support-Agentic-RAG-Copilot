@@ -7,7 +7,7 @@ import time
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from fastapi.responses import StreamingResponse
+from fastapi.responses import PlainTextResponse, StreamingResponse
 from langgraph.checkpoint.memory import MemorySaver
 from sqlalchemy.orm import Session
 
@@ -28,6 +28,7 @@ from app.schemas.chat import (
     ChatStatusOut,
     ConversationCreateRequest,
     ConversationOut,
+    ConversationUpdateRequest,
     FeedbackRequest,
 )
 
@@ -225,6 +226,80 @@ async def delete_all_conversations(
         commit=True,
     )
     return MessageResponse(detail=f"Deleted {count} conversation(s)")
+
+
+@router.patch("/conversations/{conversation_id}", response_model=ConversationOut)
+async def rename_conversation(
+    conversation_id: str,
+    payload: ConversationUpdateRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ConversationOut:
+    """Rename an owned conversation."""
+    conv = _get_owned_conversation(db, conversation_id, current_user)
+    old_title = conv.title
+    conv.title = payload.title.strip()
+    record_audit_event(
+        db,
+        organization_id=current_user.organization_id,
+        actor_id=current_user.id,
+        actor_email=current_user.email,
+        action="conversation.renamed",
+        resource_type="conversation",
+        resource_id=conversation_id,
+        details={"old_title": old_title, "new_title": conv.title},
+        commit=True,
+    )
+    db.refresh(conv)
+    return ConversationOut.model_validate(conv)
+
+
+@router.get("/conversations/{conversation_id}/export", response_class=PlainTextResponse)
+async def export_conversation_markdown(
+    conversation_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> PlainTextResponse:
+    """Export an owned conversation transcript as Markdown."""
+    conv = _get_owned_conversation(db, conversation_id, current_user)
+    rows = (
+        db.query(ChatMessage)
+        .filter(ChatMessage.conversation_id == conv.id)
+        .order_by(ChatMessage.created_at.asc())
+        .all()
+    )
+    lines = [
+        f"# {conv.title}",
+        "",
+        f"- **Exported by:** {current_user.full_name} ({current_user.email})",
+        f"- **Created:** {conv.created_at.isoformat()}",
+        "",
+        "---",
+        "",
+    ]
+    for msg in rows:
+        speaker = "Employee" if msg.role == "user" else "IT Support Copilot"
+        lines.append(f"### {speaker}")
+        lines.append("")
+        lines.append(msg.content)
+        if msg.role == "assistant" and msg.citations:
+            lines.append("")
+            lines.append("**Sources:**")
+            for cit in msg.citations:
+                if cit.get("source_type") == "public_web" and cit.get("url"):
+                    lines.append(f"- [{cit.get('title', 'Web Source')}]({cit['url']})")
+                else:
+                    lines.append(
+                        f"- {cit.get('title', 'IT Guide')} (v{cit.get('version', 1)}, p.{cit.get('page_number', 1)})"
+                    )
+        lines.append("")
+    return PlainTextResponse(
+        content="\n".join(lines),
+        media_type="text/markdown; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="chat-{conv.id[:8]}.md"'
+        },
+    )
 
 
 @router.delete("/conversations/{conversation_id}", response_model=MessageResponse)

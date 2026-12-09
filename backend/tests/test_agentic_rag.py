@@ -305,6 +305,28 @@ def test_agentic_rag_routes_tavily_safety_retry_and_isolation(
         assert "event: progress" in sse.text
         assert "event: complete" in sse.text
 
+        # 8.5 Rename and export conversation transcript
+        renamed = client.patch(
+            f"/api/v1/chat/conversations/{conv_id}",
+            headers=emp1_headers,
+            json={"title": "Renamed VPN Help"},
+        )
+        assert renamed.status_code == 200
+        assert renamed.json()["title"] == "Renamed VPN Help"
+
+        exported = client.get(
+            f"/api/v1/chat/conversations/{conv_id}/export",
+            headers=emp1_headers,
+        )
+        assert exported.status_code == 200
+        assert "# Renamed VPN Help" in exported.text
+
+        iso_export = client.get(
+            f"/api/v1/chat/conversations/{conv_id}/export",
+            headers=emp2_headers,
+        )
+        assert iso_export.status_code == 404
+
         # 9. Cross-user conversation deletion is rejected (404), owner can delete
         iso_del = client.delete(
             f"/api/v1/chat/conversations/{conv_id}",

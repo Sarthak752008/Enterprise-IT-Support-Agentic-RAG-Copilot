@@ -20,6 +20,12 @@ class ConversationCreateRequest(BaseModel):
     title: str = Field(default="New IT Support Chat", min_length=1, max_length=255)
 
 
+class ConversationUpdateRequest(BaseModel):
+    """Rename an existing support conversation."""
+
+    title: str = Field(min_length=1, max_length=255)
+
+
 class ConversationOut(BaseModel):
     """Conversation summary."""
 
