@@ -8,11 +8,13 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Download,
   ExternalLink,
   FileText,
   FileUp,
   Loader2,
   MessageSquarePlus,
+  Search,
   Send,
   Sparkles,
   ThumbsDown,
@@ -84,6 +86,7 @@ export default function EmployeeSupportPage() {
   const [deleting, setDeleting] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [expandedCitKey, setExpandedCitKey] = useState<string | null>(null);
+  const [chatFilter, setChatFilter] = useState("");
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   async function initWorkspace(preferredConvId?: string | null) {
@@ -318,6 +321,32 @@ export default function EmployeeSupportPage() {
     }
   }
 
+  async function handleExportActiveChat() {
+    if (!activeConvId) return;
+    try {
+      const md = await apiClient.exportConversationMarkdown(activeConvId);
+      const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `chat-${activeConvId.slice(0, 8)}.md`;
+      a.click();
+      URL.revokeObjectURL(url);
+      notify("Chat exported as Markdown.", "success");
+    } catch (err) {
+      notify(
+        err instanceof ApiError ? err.detail : "Unable to export chat.",
+        "error"
+      );
+    }
+  }
+
+  const filteredConversations = chatFilter.trim()
+    ? conversations.filter((c) =>
+        c.title.toLowerCase().includes(chatFilter.trim().toLowerCase())
+      )
+    : conversations;
+
   const assistantMessages = messages.filter((m) => m.role === "assistant");
   const activeTraceMessage =
     (selectedTraceMsgId
@@ -390,16 +419,31 @@ export default function EmployeeSupportPage() {
               <span>Ingest Company Document</span>
             </button>
 
-            <div className="flex-1 overflow-y-auto space-y-1">
+            <div className="flex-1 overflow-y-auto space-y-1.5">
               <p className="px-2 text-xs font-semibold uppercase tracking-wide text-slate-600">
                 Chat History
               </p>
-              {conversations.length === 0 ? (
+              {conversations.length > 0 ? (
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-500" />
+                  <input
+                    type="search"
+                    aria-label="Filter chat history"
+                    value={chatFilter}
+                    onChange={(e) => setChatFilter(e.target.value)}
+                    placeholder="Filter chats..."
+                    className="w-full rounded-md border border-slate-300 bg-white py-1.5 pl-8 pr-2.5 text-xs text-slate-900 placeholder:text-slate-500 focus:border-blue-600 focus:outline-none"
+                  />
+                </div>
+              ) : null}
+              {filteredConversations.length === 0 ? (
                 <p className="px-2 py-4 text-xs text-slate-600">
-                  No conversations yet. Ask a question to start.
+                  {chatFilter.trim()
+                    ? "No matching chats."
+                    : "No conversations yet. Ask a question to start."}
                 </p>
               ) : (
-                conversations.map((c) => (
+                filteredConversations.map((c) => (
                   <div
                     key={c.id}
                     className={`group flex items-center justify-between gap-1 rounded-md px-2 py-1.5 text-xs transition ${
@@ -447,10 +491,21 @@ export default function EmployeeSupportPage() {
                   </span>
                 ) : null}
               </div>
-              <button
-                type="button"
-                onClick={() => setTraceOpen((prev) => !prev)}
-                aria-expanded={traceOpen}
+              <div className="flex items-center gap-2">
+                {activeConvId && messages.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={handleExportActiveChat}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 transition"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>Export (.md)</span>
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => setTraceOpen((prev) => !prev)}
+                  aria-expanded={traceOpen}
                 className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition ${
                   traceOpen
                     ? "border-blue-300 bg-blue-50 text-blue-700"
@@ -460,6 +515,7 @@ export default function EmployeeSupportPage() {
                 <Activity className="h-3.5 w-3.5" />
                 <span>Agent Trace</span>
               </button>
+              </div>
             </div>
 
             <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">

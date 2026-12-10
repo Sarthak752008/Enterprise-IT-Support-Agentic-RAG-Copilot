@@ -323,6 +323,34 @@ export const apiClient = {
     });
   },
 
+  renameConversation(
+    conversationId: string,
+    title: string
+  ): Promise<Conversation> {
+    return apiRequest<Conversation>(
+      `/api/v1/chat/conversations/${conversationId}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ title }),
+      }
+    );
+  },
+
+  async exportConversationMarkdown(conversationId: string): Promise<string> {
+    const headers = new Headers();
+    if (inMemoryAccessToken) {
+      headers.set("Authorization", `Bearer ${inMemoryAccessToken}`);
+    }
+    const res = await fetch(
+      `${API_BASE_URL}/api/v1/chat/conversations/${conversationId}/export`,
+      { headers, credentials: "include" }
+    );
+    if (!res.ok) {
+      throw new ApiError(res.status, "Unable to export conversation.");
+    }
+    return res.text();
+  },
+
   deleteConversation(conversationId: string): Promise<{ detail: string }> {
     return apiRequest<{ detail: string }>(
       `/api/v1/chat/conversations/${conversationId}`,

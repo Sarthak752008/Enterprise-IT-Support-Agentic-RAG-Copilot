@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { MessageSquarePlus, Trash2 } from "lucide-react";
+import { Download, MessageSquarePlus, Search, Trash2 } from "lucide-react";
 import { EmployeeShell } from "@/components/portals/EmployeeShell";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { PageHeader } from "@/components/ui/PageHeader";
@@ -16,6 +16,7 @@ import type { Conversation } from "@/types/portal";
 export default function EmployeeConversationsPage() {
   const { notify } = useToast();
   const [items, setItems] = useState<Conversation[]>([]);
+  const [searchQuery, setSearchQuery] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Conversation | null>(null);
@@ -77,6 +78,31 @@ export default function EmployeeConversationsPage() {
     }
   }
 
+  async function handleExport(conv: Conversation) {
+    try {
+      const md = await apiClient.exportConversationMarkdown(conv.id);
+      const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `chat-${conv.id.slice(0, 8)}.md`;
+      a.click();
+      URL.revokeObjectURL(url);
+      notify("Chat exported as Markdown.", "success");
+    } catch (err) {
+      notify(
+        err instanceof ApiError ? err.detail : "Unable to export chat.",
+        "error"
+      );
+    }
+  }
+
+  const filteredItems = searchQuery.trim()
+    ? items.filter((c) =>
+        c.title.toLowerCase().includes(searchQuery.trim().toLowerCase())
+      )
+    : items;
+
   const columns: Column<Conversation>[] = [
     {
       key: "title",
@@ -105,6 +131,15 @@ export default function EmployeeConversationsPage() {
           >
             Open Chat
           </Link>
+          <button
+            type="button"
+            onClick={() => handleExport(row)}
+            className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 hover:text-blue-600 hover:underline"
+            aria-label={`Export conversation ${row.title}`}
+          >
+            <Download className="h-3.5 w-3.5" />
+            Export
+          </button>
           <button
             type="button"
             onClick={() => setDeleteTarget(row)}
@@ -150,13 +185,36 @@ export default function EmployeeConversationsPage() {
       ) : error ? (
         <ErrorState message={error} onRetry={load} />
       ) : (
-        <DataTable
-          columns={columns}
-          rows={items}
-          rowKey={(r) => r.id}
-          emptyTitle="No conversations yet"
-          emptyDescription="Start a session in AI Support to see your conversation history here."
-        />
+        <div className="space-y-3">
+          {items.length > 0 ? (
+            <div className="relative max-w-sm">
+              <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
+              <input
+                type="search"
+                aria-label="Search conversations"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search conversations by title..."
+                className="w-full rounded-md border border-slate-300 bg-white py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-500 focus:border-blue-600 focus:outline-none"
+              />
+            </div>
+          ) : null}
+          <DataTable
+            columns={columns}
+            rows={filteredItems}
+            rowKey={(r) => r.id}
+            emptyTitle={
+              searchQuery.trim()
+                ? "No matching conversations"
+                : "No conversations yet"
+            }
+            emptyDescription={
+              searchQuery.trim()
+                ? "Try a different search keyword."
+                : "Start a session in AI Support to see your conversation history here."
+            }
+          />
+        </div>
       )}
       <ConfirmDialog
         open={Boolean(deleteTarget)}
