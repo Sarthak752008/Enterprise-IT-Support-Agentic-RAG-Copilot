@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AlertCircle, CheckCircle2, FileUp, Loader2, X } from "lucide-react";
 import { ApiError, apiClient } from "@/lib/api-client";
 import type { DocumentUploadResponse } from "@/types/portal";
@@ -25,6 +25,17 @@ export function IngestDocumentModal({
   const [progressPct, setProgressPct] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<DocumentUploadResponse | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape" && !uploading) {
+        onClose();
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, uploading, onClose]);
 
   if (!open) return null;
 
