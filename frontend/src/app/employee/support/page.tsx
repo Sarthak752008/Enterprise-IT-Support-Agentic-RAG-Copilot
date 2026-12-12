@@ -622,11 +622,6 @@ export default function EmployeeSupportPage() {
                 <span className="font-medium text-slate-800">
                   IT Support Assistant
                 </span>
-                {statusInfo?.llm_model ? (
-                  <span className="rounded bg-slate-100 px-2 py-0.5 font-mono text-[11px] text-slate-700">
-                    {statusInfo.llm_model}
-                  </span>
-                ) : null}
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <select
