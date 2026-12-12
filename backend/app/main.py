@@ -4,6 +4,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from app.api.routes.approvals import router as approvals_router
 from app.api.routes.auth import router as auth_router
 from app.api.routes.chat import router as chat_router
 from app.api.routes.health import router as health_router
@@ -31,7 +32,7 @@ def create_app() -> FastAPI:
         allow_origins=[settings.frontend_url, "http://127.0.0.1:3000"],
         allow_credentials=True,
         allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type", "X-CSRF-Token", "X-Request-ID"],
+        allow_headers=["Authorization", "Content-Type", "X-CSRF-Token", "X-Request-ID", "X-Admin-API-Key"],
     )
 
     @app.exception_handler(Exception)
@@ -50,6 +51,7 @@ def create_app() -> FastAPI:
     app.include_router(knowledge_router, prefix=settings.api_v1_prefix)
     app.include_router(chat_router, prefix=settings.api_v1_prefix)
     app.include_router(tickets_router, prefix=settings.api_v1_prefix)
+    app.include_router(approvals_router, prefix=settings.api_v1_prefix)
     app.include_router(observability_router, prefix=settings.api_v1_prefix)
 
     @app.get("/", tags=["root"])

@@ -18,6 +18,7 @@ def _build_engine(database_url: str) -> Engine:
     connect_args: dict[str, object] = {}
     if database_url.startswith("sqlite"):
         connect_args["check_same_thread"] = False
+        connect_args["timeout"] = 30
         # Ensure parent directory exists for file-backed SQLite databases
         if database_url.startswith("sqlite:///") and not database_url.endswith(":memory:"):
             db_path = Path(database_url.replace("sqlite:///", "", 1))
@@ -31,10 +32,13 @@ engine = _build_engine(settings.database_url)
 
 @event.listens_for(Engine, "connect")
 def _set_sqlite_pragma(dbapi_connection: object, _connection_record: object) -> None:
-    """Enable SQLite foreign keys on every new connection."""
+    """Enable SQLite foreign keys, WAL mode, and busy timeout on every new connection."""
     if settings.database_url.startswith("sqlite"):
         cursor = dbapi_connection.cursor()  # type: ignore[attr-defined]
         cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.execute("PRAGMA busy_timeout=30000")
+        if not settings.database_url.endswith(":memory:"):
+            cursor.execute("PRAGMA journal_mode=WAL")
         cursor.close()
 
 

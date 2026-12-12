@@ -23,6 +23,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { EmployeeShell } from "@/components/portals/EmployeeShell";
+import { ApprovalGateCard } from "@/components/ApprovalGateCard";
 import { FormattedMessage } from "@/components/FormattedMessage";
 import { TicketDraftCard } from "@/components/TicketDraftCard";
 import { IngestDocumentModal } from "@/components/IngestDocumentModal";
@@ -45,11 +46,11 @@ import type {
 } from "@/types/portal";
 
 const SUGGESTED_STARTERS = [
-  "Hello",
+  "My VPN remains stuck on Connecting for vpn.northstar.example on laptop-042.",
   "How do I fix AcmeVPN error ERR_VPN_401?",
+  "My laptop camera is not detected in Teams on laptop-042.",
   "Can I share my MFA one-time code with IT support?",
   "What is the latest Microsoft Teams public service outage status?",
-  "What is our company reimbursement limit for home office chairs?",
 ];
 
 const SOURCE_LABELS: Record<string, string> = {
@@ -742,6 +743,21 @@ export default function EmployeeSupportPage() {
                             );
                           })}
                         </div>
+                      ) : null}
+
+                      {msg.role === "assistant" && msg.approval_request ? (
+                        <ApprovalGateCard
+                          approval={msg.approval_request}
+                          onUpdated={(updated) => {
+                            setMessages((prev) =>
+                              prev.map((m) =>
+                                m.id === msg.id
+                                  ? { ...m, approval_request: updated }
+                                  : m
+                              )
+                            );
+                          }}
+                        />
                       ) : null}
 
                       {msg.ticket_draft ? (

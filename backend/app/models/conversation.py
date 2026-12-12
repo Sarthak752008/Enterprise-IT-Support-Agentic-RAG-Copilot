@@ -61,6 +61,7 @@ class ChatMessage(Base):
     needs_clarification: Mapped[bool] = mapped_column(default=False, nullable=False)
     suggested_next_step: Mapped[str | None] = mapped_column(String(255), nullable=True)
     ticket_draft: Mapped[dict[str, object] | None] = mapped_column(JSON, nullable=True)
+    approval_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     workflow_trace: Mapped[list[dict[str, object]] | None] = mapped_column(JSON, nullable=True)
     model_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
     prompt_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)

@@ -9,9 +9,11 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
 
 from app.auth.dependencies import require_any_role, require_role
+from app.core.config import get_settings
+from app.database.mongo import get_mongo_status
 from app.database.session import get_db
 from app.models.audit import AuditLog
-from app.models.conversation import ChatMessage
+from app.models.conversation import ChatMessage, Conversation
 from app.models.document import Document, DocumentStatus
 from app.models.ticket import Ticket, TicketStatus
 from app.models.user import User, UserRole
@@ -147,4 +149,68 @@ async def list_audit_logs(
         total=total,
         limit=limit,
         offset=offset,
+    )
+
+
+class SystemStatusOut(BaseModel):
+    primary_database: str
+    mongodb_status: str
+    llm_mode: str
+    vector_store: str
+    users: int
+    conversations: int
+    tickets: int
+    shared_docs: int
+    private_uploads: int
+
+
+@router.get("/system-status", response_model=SystemStatusOut)
+async def get_system_status(
+    current_user: User = Depends(require_role(UserRole.ADMIN)),
+    db: Session = Depends(get_db),
+) -> SystemStatusOut:
+    """Return live operational summary and database/LLM/vector connectivity (admin only)."""
+    settings = get_settings()
+    mongo = get_mongo_status()
+    org_id = current_user.organization_id
+
+    primary_db = "postgresql" if settings.database_url.startswith("postgresql") else "sqlite"
+    llm_mode = (
+        f"groq ({settings.llm_model})"
+        if settings.groq_api_key.strip()
+        else "degraded (no GROQ_API_KEY)"
+    )
+
+    users_count = db.query(User).filter(User.organization_id == org_id).count()
+    convs_count = db.query(Conversation).filter(Conversation.organization_id == org_id).count()
+    tickets_count = db.query(Ticket).filter(Ticket.organization_id == org_id).count()
+    shared_docs = (
+        db.query(Document)
+        .filter(
+            Document.organization_id == org_id,
+            Document.conversation_id.is_(None),
+            Document.status != DocumentStatus.ARCHIVED,
+        )
+        .count()
+    )
+    private_uploads = (
+        db.query(Document)
+        .filter(
+            Document.organization_id == org_id,
+            Document.conversation_id.is_not(None),
+            Document.status != DocumentStatus.ARCHIVED,
+        )
+        .count()
+    )
+
+    return SystemStatusOut(
+        primary_database=primary_db,
+        mongodb_status=str(mongo["status"]),
+        llm_mode=llm_mode,
+        vector_store=settings.vector_store_backend,
+        users=users_count,
+        conversations=convs_count,
+        tickets=tickets_count,
+        shared_docs=shared_docs,
+        private_uploads=private_uploads,
     )

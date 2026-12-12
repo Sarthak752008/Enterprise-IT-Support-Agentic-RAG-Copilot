@@ -7,11 +7,16 @@ import { PageHeader } from "@/components/ui/PageHeader";
 import { ErrorState } from "@/components/ui/ErrorState";
 import { LoadingState } from "@/components/ui/LoadingState";
 import { ApiError, apiClient } from "@/lib/api-client";
-import type { ObservabilityMetrics, RolePortalSummary } from "@/types/portal";
+import type {
+  ObservabilityMetrics,
+  RolePortalSummary,
+  SystemStatus,
+} from "@/types/portal";
 
 export default function AdminOverviewPage() {
   const [summary, setSummary] = useState<RolePortalSummary | null>(null);
   const [metrics, setMetrics] = useState<ObservabilityMetrics | null>(null);
+  const [systemStatus, setSystemStatus] = useState<SystemStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -21,10 +26,12 @@ export default function AdminOverviewPage() {
     Promise.all([
       apiClient.getPortalSummary("admin-summary"),
       apiClient.getObservabilityMetrics(),
+      apiClient.getSystemStatus(),
     ])
-      .then(([sum, met]) => {
+      .then(([sum, met, sys]) => {
         setSummary(sum);
         setMetrics(met);
+        setSystemStatus(sys);
       })
       .catch((err) => {
         setError(
@@ -58,7 +65,58 @@ export default function AdminOverviewPage() {
       ) : error ? (
         <ErrorState message={error} onRetry={loadOverview} />
       ) : (
-        <div className="grid gap-4 sm:grid-cols-4">
+        <div className="space-y-4">
+          {systemStatus ? (
+            <section
+              aria-label="System Operational Summary"
+              className="rounded-lg border border-slate-200 bg-white p-4"
+            >
+              <p className="text-xs font-semibold uppercase tracking-wide text-slate-600">
+                System Operational Summary
+              </p>
+              <div className="mt-2.5 flex flex-wrap items-center gap-2 text-xs">
+                <span
+                  className={`rounded border px-2.5 py-1 font-medium ${
+                    systemStatus.mongodb_status === "connected"
+                      ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                      : "border-slate-200 bg-slate-50 text-slate-700"
+                  }`}
+                >
+                  MongoDB:{" "}
+                  {systemStatus.mongodb_status === "connected"
+                    ? "Connected"
+                    : systemStatus.mongodb_status === "unreachable"
+                    ? "Unreachable"
+                    : "Not Configured"}
+                </span>
+                <span className="rounded border border-slate-200 bg-slate-50 px-2.5 py-1 text-slate-700">
+                  Primary DB: {systemStatus.primary_database}
+                </span>
+                <span className="rounded border border-slate-200 bg-slate-50 px-2.5 py-1 text-slate-700">
+                  LLM Mode: {systemStatus.llm_mode}
+                </span>
+                <span className="rounded border border-slate-200 bg-slate-50 px-2.5 py-1 text-slate-700">
+                  Vector Store: {systemStatus.vector_store}
+                </span>
+                <span className="rounded border border-slate-200 bg-slate-50 px-2.5 py-1 text-slate-700">
+                  Users: {systemStatus.users}
+                </span>
+                <span className="rounded border border-slate-200 bg-slate-50 px-2.5 py-1 text-slate-700">
+                  Conversations: {systemStatus.conversations}
+                </span>
+                <span className="rounded border border-slate-200 bg-slate-50 px-2.5 py-1 text-slate-700">
+                  Tickets: {systemStatus.tickets}
+                </span>
+                <span className="rounded border border-slate-200 bg-slate-50 px-2.5 py-1 text-slate-700">
+                  Shared Docs: {systemStatus.shared_docs}
+                </span>
+                <span className="rounded border border-slate-200 bg-slate-50 px-2.5 py-1 text-slate-700">
+                  Private Uploads: {systemStatus.private_uploads}
+                </span>
+              </div>
+            </section>
+          ) : null}
+          <div className="grid gap-4 sm:grid-cols-4">
           <div className="rounded-lg border border-slate-200 bg-white p-4">
             <p className="text-xs font-medium uppercase tracking-wide text-slate-500">
               Organization
@@ -91,6 +149,7 @@ export default function AdminOverviewPage() {
               {metrics?.unresolved_tickets ?? 0}
             </p>
           </div>
+        </div>
         </div>
       )}
     </AdminShell>

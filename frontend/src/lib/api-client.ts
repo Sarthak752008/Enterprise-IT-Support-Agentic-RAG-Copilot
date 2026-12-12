@@ -1,4 +1,5 @@
 import type {
+  ActionApproval,
   AuthConfig,
   AuthTokenResponse,
   ChatMessage,
@@ -19,6 +20,7 @@ import type {
   RolePortalSummary,
   SearchPreviewResponse,
   SLAPolicy,
+  SystemStatus,
   Ticket,
   TicketComment,
   TicketDetail,
@@ -671,6 +673,20 @@ export const apiClient = {
 
   getObservabilityMetrics(): Promise<ObservabilityMetrics> {
     return apiRequest<ObservabilityMetrics>("/api/v1/observability/metrics");
+  },
+
+  getSystemStatus(): Promise<SystemStatus> {
+    return apiRequest<SystemStatus>("/api/v1/observability/system-status");
+  },
+
+  decideApproval(
+    approvalId: string,
+    decision: "approve" | "reject"
+  ): Promise<ActionApproval> {
+    return apiRequest<ActionApproval>(`/api/v1/approvals/${approvalId}/decide`, {
+      method: "POST",
+      body: JSON.stringify({ decision }),
+    });
   },
 
   listAuditLogs(params?: {

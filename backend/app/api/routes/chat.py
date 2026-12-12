@@ -1,5 +1,6 @@
 """Chat API routes: conversations, LangGraph execution, SSE streaming, and feedback."""
 
+from datetime import datetime, timedelta, timezone
 import json
 import queue
 import re
@@ -15,10 +16,13 @@ from sqlalchemy.orm import Session
 from app.agents.graph import build_copilot_graph
 from app.agents.llm import GroqCompatibleLLMProvider, LLMProvider
 from app.agents.tavily_client import TavilySearchClient
+from app.api.routes.approvals import compute_approval_hash, serialize_approval
 from app.api.routes.knowledge import get_hybrid_retriever
 from app.auth.dependencies import get_current_user
 from app.database.session import get_db
+from app.models.approval import ActionApproval
 from app.models.conversation import ChatMessage, Conversation
+from app.tools.diagnostics import run_readonly_diagnostic
 from app.models.document import AccessScope, Document, DocumentStatus
 from app.models.user import User, UserRole
 from app.rag.ingestion import ingest_uploaded_document
@@ -51,11 +55,15 @@ def get_tavily_client() -> TavilySearchClient:
     return TavilySearchClient()
 
 
-def _serialize_message(msg: ChatMessage, user: User) -> ChatMessageOut:
+def _serialize_message(msg: ChatMessage, user: User, db: Session | None = None) -> ChatMessageOut:
     out = ChatMessageOut.model_validate(msg)
     # Keep internal agent trace hidden from employees; expose to support_agent and admin
     if user.role == UserRole.EMPLOYEE:
         out.workflow_trace = None
+    if db is not None and msg.approval_id:
+        row = db.query(ActionApproval).filter(ActionApproval.id == msg.approval_id).first()
+        if row is not None:
+            out.approval_request = serialize_approval(row).model_dump(mode="json")
     return out
 
 
@@ -180,13 +188,43 @@ def _run_copilot_turn(
     )
     latency_ms = int((time.perf_counter() - t0) * 1000)
 
+    answer_text = str(final_state.get("answer") or "")
+    source_used = final_state.get("source_used")
+    approval_id: str | None = None
+
+    if source_used in {"private_kb", "insufficient_evidence"}:
+        diag = run_readonly_diagnostic(
+            str(final_state.get("issue_category") or ""), safe_question
+        )
+        if diag is not None:
+            proposal = diag["proposal"]
+            answer_text = (
+                f"{answer_text}\n\n**Automated Diagnostic Check (`{diag['tool']}`):** "
+                f"{diag['finding']}"
+            )
+            approval_row = ActionApproval(
+                organization_id=user.organization_id,
+                user_id=user.id,
+                conversation_id=conv.id,
+                action_name=proposal.action_name,
+                reason=proposal.reason,
+                impact_summary=proposal.impact_summary,
+                parameters_json=proposal.parameters,
+                payload_hash=compute_approval_hash(proposal.action_name, proposal.parameters),
+                status="pending",
+                expires_at=datetime.now(timezone.utc) + timedelta(minutes=15),
+            )
+            db.add(approval_row)
+            db.flush()
+            approval_id = approval_row.id
+
     assistant_msg = ChatMessage(
         conversation_id=conv.id,
         organization_id=user.organization_id,
         user_id=user.id,
         role="assistant",
-        content=str(final_state.get("answer") or ""),
-        source_used=final_state.get("source_used"),
+        content=answer_text,
+        source_used=source_used,
         citations=list(final_state.get("citations") or []),
         verification_status=final_state.get("verification_status"),
         verification_reasons=list(final_state.get("verification_reasons") or []),
@@ -195,6 +233,7 @@ def _run_copilot_turn(
         needs_clarification=bool(final_state.get("needs_clarification", False)),
         suggested_next_step=final_state.get("suggested_next_step"),
         ticket_draft=final_state.get("ticket_draft"),
+        approval_id=approval_id,
         workflow_trace=list(final_state.get("workflow_trace") or []),
         model_name=final_state.get("model_name"),
         prompt_tokens=final_state.get("prompt_tokens") or None,
@@ -466,7 +505,7 @@ async def list_conversation_messages(
         .order_by(ChatMessage.created_at.asc())
         .all()
     )
-    return [_serialize_message(m, current_user) for m in rows]
+    return [_serialize_message(m, current_user, db) for m in rows]
 
 
 @router.post("/conversations/{conversation_id}/messages", response_model=ChatMessageOut)
@@ -490,7 +529,7 @@ async def send_chat_message(
         llm=llm,
         tavily=tavily,
     )
-    return _serialize_message(assistant_msg, current_user)
+    return _serialize_message(assistant_msg, current_user, db)
 
 
 @router.post("/conversations/{conversation_id}/stream")
@@ -522,7 +561,7 @@ async def stream_chat_message(
                 tavily=tavily,
                 progress_cb=_progress,
             )
-            serialized = _serialize_message(msg, current_user).model_dump(mode="json")
+            serialized = _serialize_message(msg, current_user, db).model_dump(mode="json")
             event_queue.put({"event": "complete", "data": serialized})
         except Exception as exc:
             event_queue.put({"event": "error", "data": {"detail": str(exc)}})
@@ -566,4 +605,4 @@ async def submit_message_feedback(
     msg.feedback_comment = payload.comment
     db.commit()
     db.refresh(msg)
-    return _serialize_message(msg, current_user)
+    return _serialize_message(msg, current_user, db)

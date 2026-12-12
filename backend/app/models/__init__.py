@@ -1,5 +1,6 @@
 """ORM model exports for Alembic metadata discovery."""
 
+from app.models.approval import ActionApproval
 from app.models.audit import AuditLog
 from app.models.conversation import ChatMessage, Conversation
 from app.models.document import (
@@ -38,6 +39,7 @@ __all__ = [
     "JobStatus",
     "Conversation",
     "ChatMessage",
+    "ActionApproval",
     "SLAPolicy",
     "Ticket",
     "TicketEvent",

@@ -36,6 +36,8 @@ class Settings(BaseSettings):
 
     # Database
     database_url: str = "sqlite:///./data/copilot.db"
+    mongodb_uri: str = ""
+    mongodb_db_name: str = "enterprise_it_copilot"
 
     # Security & JWT
     jwt_secret_key: str = "dev-only-secret-change-in-production-32bytes"

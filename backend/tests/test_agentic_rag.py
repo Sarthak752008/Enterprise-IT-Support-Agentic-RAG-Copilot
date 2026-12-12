@@ -428,3 +428,110 @@ def test_unconfigured_llm_returns_honest_degraded_mode(
         assert "GROQ_API_KEY" in res.json()["content"]
     finally:
         app.dependency_overrides.clear()
+
+
+def test_approval_gate_diagnostic_and_post_action_verification(
+    client: TestClient,
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    retriever, _ = _setup_data(db_session, tmp_path)
+    app.dependency_overrides[get_hybrid_retriever] = lambda: retriever
+    app.dependency_overrides[get_llm_provider] = lambda: FakeMockLLMProvider(configured=True)
+    app.dependency_overrides[get_tavily_client] = lambda: FakeMockTavilyClient(configured=False)
+
+    try:
+        emp1_headers = _login(client, "emp1@m5.com")
+        emp2_headers = _login(client, "emp2@m5.com")
+
+        conv_id = client.post(
+            "/api/v1/chat/conversations",
+            headers=emp1_headers,
+            json={"title": "VPN Diagnostic"},
+        ).json()["id"]
+
+        vpn_msg = client.post(
+            f"/api/v1/chat/conversations/{conv_id}/messages",
+            headers=emp1_headers,
+            json={"message": "My VPN remains stuck on Connecting for vpn.northstar.example on laptop-042."},
+        )
+        assert vpn_msg.status_code == 200
+        approval = vpn_msg.json()["approval_request"]
+        assert approval is not None
+        assert approval["action_name"] == "reset_vpn_client_profile"
+        assert approval["status"] == "pending"
+        assert approval["parameters"]["device_id"] == "laptop-042"
+
+        # Cross-user isolation on approval gate
+        iso_get = client.get(f"/api/v1/approvals/{approval['id']}", headers=emp2_headers)
+        assert iso_get.status_code == 403
+        iso_decide = client.post(
+            f"/api/v1/approvals/{approval['id']}/decide",
+            headers=emp2_headers,
+            json={"decision": "approve"},
+        )
+        assert iso_decide.status_code == 403
+
+        # Owner approves simulated action -> executed + post-action verification
+        approved = client.post(
+            f"/api/v1/approvals/{approval['id']}/decide",
+            headers=emp1_headers,
+            json={"decision": "approve"},
+        )
+        assert approved.status_code == 200
+        approved_data = approved.json()
+        assert approved_data["status"] == "executed"
+        assert approved_data["verification"] is not None
+        assert approved_data["verification"]["status"] == "passed"
+
+        # Single-use enforcement (409 on second decide)
+        second = client.post(
+            f"/api/v1/approvals/{approval['id']}/decide",
+            headers=emp1_headers,
+            json={"decision": "reject"},
+        )
+        assert second.status_code == 409
+
+        # Reject flow on printer spooler diagnostic
+        printer_msg = client.post(
+            f"/api/v1/chat/conversations/{conv_id}/messages",
+            headers=emp1_headers,
+            json={"message": "My office printer queue is stuck on laptop-042."},
+        )
+        assert printer_msg.status_code == 200
+        p_approval = printer_msg.json()["approval_request"]
+        assert p_approval is not None
+        assert p_approval["action_name"] == "reset_printer_spooler_queue"
+        rejected = client.post(
+            f"/api/v1/approvals/{p_approval['id']}/decide",
+            headers=emp1_headers,
+            json={"decision": "reject"},
+        )
+        assert rejected.status_code == 200
+        assert rejected.json()["status"] == "rejected"
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_system_status_endpoint_rbac(
+    client: TestClient,
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    _setup_data(db_session, tmp_path)
+    emp_headers = _login(client, "emp1@m5.com")
+    admin_headers = _login(client, "admin@m5.com")
+
+    forbidden = client.get("/api/v1/observability/system-status", headers=emp_headers)
+    assert forbidden.status_code == 403
+
+    ok = client.get("/api/v1/observability/system-status", headers=admin_headers)
+    assert ok.status_code == 200
+    data = ok.json()
+    assert data["primary_database"] in ("sqlite", "postgresql")
+    assert data["mongodb_status"] in ("not_configured", "connected", "unreachable")
+    assert data["users"] >= 3
+    assert "conversations" in data
+    assert "tickets" in data
+    assert "shared_docs" in data
+    assert "private_uploads" in data

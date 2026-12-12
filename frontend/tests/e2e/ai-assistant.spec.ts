@@ -11,11 +11,13 @@ test.describe("AI Support Assistant & Conversations", () => {
   test("greeting, IT query, streaming, feedback, conversation history & refresh persistence", async ({
     page,
   }) => {
+    test.setTimeout(120_000);
     const audit = attachAuditListeners(page);
     await loginAs(page, QA_EMPLOYEE, QA_PASS, "/employee");
 
     await page.getByRole("link", { name: "AI Support" }).first().click();
     await page.waitForURL("**/employee/support");
+    await expect(page.getByText("Chat History")).toBeVisible({ timeout: 15_000 });
 
     // Start a fresh conversation and verify empty state
     await page.getByRole("button", { name: "New Chat" }).first().click();
@@ -47,7 +49,7 @@ test.describe("AI Support Assistant & Conversations", () => {
     await composer.fill("How do I fix AcmeVPN error ERR_VPN_401?");
     await page.getByRole("button", { name: "Send" }).click();
     await expect(composer).toBeEnabled({
-      timeout: 35_000,
+      timeout: 60_000,
     });
     await expect(
       page.getByRole("button", { name: "Helpful", exact: true }).nth(1)
@@ -71,6 +73,20 @@ test.describe("AI Support Assistant & Conversations", () => {
       timeout: 15_000,
     });
     await expect(page.getByText(/Please never share credentials/i).first()).toBeVisible();
+
+    // 5.5 Diagnostic tool + Approval Gate + Post-action verification
+    await composer.fill(
+      "My VPN remains stuck on Connecting for vpn.northstar.example on laptop-042."
+    );
+    await page.getByRole("button", { name: "Send" }).click();
+    const approvalCard = page.getByTestId("approval-gate-card").first();
+    await expect(approvalCard).toBeVisible({ timeout: 60_000 });
+    await expect(approvalCard).toContainText("reset vpn client profile");
+    await approvalCard
+      .getByRole("button", { name: "Approve simulated action" })
+      .click();
+    await expect(approvalCard).toContainText("executed", { timeout: 15_000 });
+    await expect(approvalCard).toContainText("Post-action verification: passed");
 
     // 6. Attach a private file to the conversation, filter chat history, and verify Export (.md)
     await page.getByLabel("Attach private file to chat").setInputFiles({

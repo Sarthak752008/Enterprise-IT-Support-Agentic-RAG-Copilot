@@ -16,6 +16,8 @@ test.describe("Admin Portal Full QA", () => {
 
     // 1. Overview
     await expect(page.getByRole("heading", { name: "Overview" })).toBeVisible();
+    await expect(page.getByText("System Operational Summary")).toBeVisible();
+    await expect(page.getByText(/MongoDB:/)).toBeVisible();
     await expect(page.getByText("Active Users")).toBeVisible();
     await expect(page.getByText("Indexed Documents")).toBeVisible();
 

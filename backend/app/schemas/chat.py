@@ -63,6 +63,7 @@ class ChatMessageOut(BaseModel):
     needs_clarification: bool = False
     suggested_next_step: str | None = None
     ticket_draft: dict[str, Any] | None = None
+    approval_request: dict[str, Any] | None = None
     workflow_trace: list[dict[str, Any]] | None = None
     model_name: str | None = None
     prompt_tokens: int | None = None

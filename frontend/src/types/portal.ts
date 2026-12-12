@@ -212,6 +212,39 @@ export interface TicketDraft {
   requires_confirmation: boolean;
 }
 
+export interface ActionApprovalVerification {
+  status: string;
+  checked_at: string;
+  summary: string;
+  checks: string[];
+}
+
+export interface ActionApproval {
+  id: string;
+  conversation_id: string;
+  action_name: string;
+  reason: string;
+  impact_summary: string;
+  parameters: Record<string, unknown>;
+  status: "pending" | "executed" | "rejected" | "expired";
+  verification: ActionApprovalVerification | null;
+  expires_at: string;
+  decided_at: string | null;
+  created_at: string;
+}
+
+export interface SystemStatus {
+  primary_database: string;
+  mongodb_status: "connected" | "not_configured" | "unreachable";
+  llm_mode: string;
+  vector_store: string;
+  users: number;
+  conversations: number;
+  tickets: number;
+  shared_docs: number;
+  private_uploads: number;
+}
+
 export interface ChatMessage {
   id: string;
   conversation_id: string;
@@ -226,6 +259,7 @@ export interface ChatMessage {
   needs_clarification: boolean;
   suggested_next_step: string | null;
   ticket_draft: TicketDraft | null;
+  approval_request?: ActionApproval | null;
   workflow_trace: Array<{ node: string; duration_ms: number; summary: string }> | null;
   model_name: string | null;
   prompt_tokens: number | null;
