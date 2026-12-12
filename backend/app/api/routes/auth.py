@@ -353,6 +353,7 @@ class DevRevealResponse(BaseModel):
 
 _DEV_ACCOUNTS = [
     ("employee.qa@acme-demo.com", "QA Employee", "employee", "QaTestPass123!"),
+    ("employee2.qa@acme-demo.com", "QA Employee Two", "employee", "QaTestPass123!"),
     ("support.qa@acme-demo.com", "QA Support Agent", "support_agent", "QaTestPass123!"),
     ("admin.qa@acme-demo.com", "QA Admin", "admin", "QaTestPass123!"),
 ]
