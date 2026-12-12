@@ -1,5 +1,8 @@
 """FastAPI application entrypoint with security middleware and safe exception handling."""
 
+from contextlib import asynccontextmanager
+import threading
+
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -8,12 +11,26 @@ from app.api.routes.approvals import router as approvals_router
 from app.api.routes.auth import router as auth_router
 from app.api.routes.chat import router as chat_router
 from app.api.routes.health import router as health_router
-from app.api.routes.knowledge import router as knowledge_router
+from app.api.routes.knowledge import get_hybrid_retriever, router as knowledge_router
 from app.api.routes.observability import router as observability_router
 from app.api.routes.tickets import router as tickets_router
 from app.api.routes.users import router as users_router
 from app.core.config import get_settings
 from app.core.middleware import SecurityAndCorrelationMiddleware, get_request_id
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    settings = get_settings()
+    if settings.app_env != "test":
+        def _prewarm() -> None:
+            try:
+                retriever = get_hybrid_retriever()
+                retriever._embedding_provider.embed_query("warmup")
+            except Exception:
+                pass
+        threading.Thread(target=_prewarm, daemon=True).start()
+    yield
 
 
 def create_app() -> FastAPI:
@@ -24,6 +41,7 @@ def create_app() -> FastAPI:
         version=settings.app_version,
         docs_url="/docs",
         redoc_url="/redoc",
+        lifespan=_lifespan,
     )
 
     app.add_middleware(SecurityAndCorrelationMiddleware)

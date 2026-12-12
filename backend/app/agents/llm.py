@@ -259,6 +259,9 @@ class GeminiLLMProvider(LLMProvider):
         return self._post_generate(payload)
 
 
+_OLLAMA_TAGS_CACHE: tuple[float, list[str]] = (0.0, [])
+
+
 class OllamaLLMProvider(LLMProvider):
     """Local Ollama provider for private offline text & vision inference."""
 
@@ -278,15 +281,26 @@ class OllamaLLMProvider(LLMProvider):
         self._timeout = max(timeout_seconds or settings.llm_timeout_seconds, 45)
 
     def list_local_models(self) -> list[str]:
+        global _OLLAMA_TAGS_CACHE
         if not self._base_url:
             return []
+        import time as _time
+
+        now = _time.monotonic()
+        cached_at, cached_models = _OLLAMA_TAGS_CACHE
+        if now - cached_at < 30.0:
+            return cached_models
         try:
-            with httpx.Client(timeout=1.5) as client:
+            with httpx.Client(timeout=1.0) as client:
                 resp = client.get(f"{self._root_url}/api/tags")
                 if resp.status_code != 200:
+                    _OLLAMA_TAGS_CACHE = (now, [])
                     return []
-                return [str(m.get("name", "")) for m in resp.json().get("models", []) if m.get("name")]
+                models = [str(m.get("name", "")) for m in resp.json().get("models", []) if m.get("name")]
+                _OLLAMA_TAGS_CACHE = (now, models)
+                return models
         except Exception:
+            _OLLAMA_TAGS_CACHE = (now, [])
             return []
 
     @property
@@ -413,9 +427,7 @@ class MultiModelLLMProvider(LLMProvider):
             return [self.gemini, self.groq, self.ollama]
         if self.routing_mode == "ollama":
             return [self.ollama, self.groq, self.gemini]
-        # Adaptive routing: simple queries prefer local Ollama when online; complex prefer cloud
-        if complexity == "simple":
-            return [self.ollama, self.groq, self.gemini]
+        # Auto mode: fast cloud first (Groq -> Gemini), local Ollama as resilient fallback
         return [self.groq, self.gemini, self.ollama]
 
     @property
