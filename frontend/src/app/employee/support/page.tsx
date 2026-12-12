@@ -12,6 +12,7 @@ import {
   ExternalLink,
   FileText,
   FileUp,
+  ImagePlus,
   Loader2,
   MessageSquarePlus,
   Paperclip,
@@ -43,6 +44,7 @@ import type {
   ChatStatus,
   Conversation,
   KnowledgeDocument,
+  ModelPreference,
 } from "@/types/portal";
 
 const SUGGESTED_STARTERS = [
@@ -106,7 +108,10 @@ export default function EmployeeSupportPage() {
   const [chatFilter, setChatFilter] = useState("");
   const [attachedDocs, setAttachedDocs] = useState<KnowledgeDocument[]>([]);
   const [attaching, setAttaching] = useState(false);
+  const [analyzingImage, setAnalyzingImage] = useState(false);
+  const [modelPreference, setModelPreference] = useState<ModelPreference>("auto");
   const attachInputRef = useRef<HTMLInputElement | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   async function initWorkspace(preferredConvId?: string | null) {
@@ -307,7 +312,8 @@ export default function EmployeeSupportPage() {
             ...prev,
             { stage, message: msg, timestamp: new Date().toISOString() },
           ]);
-        }
+        },
+        modelPreference
       );
 
       setMessages((prev) => [...prev, assistantMsg]);
@@ -322,6 +328,76 @@ export default function EmployeeSupportPage() {
     } finally {
       setSending(false);
       setProgressText(null);
+    }
+  }
+
+  async function handleAnalyzeScreenshot(file: File | undefined) {
+    if (!file || sending || analyzingImage) return;
+    setAnalyzingImage(true);
+    setSending(true);
+    setError(null);
+    setProgressText(`Analyzing screenshot "${file.name}" with multimodal vision...`);
+    try {
+      let convId = activeConvId;
+      if (!convId) {
+        const created = await apiClient.createConversation(
+          (input.trim() || `Screenshot: ${file.name}`).slice(0, 60)
+        );
+        convId = created.id;
+        setConversations((prev) => [created, ...prev]);
+        setActiveConvId(convId);
+      }
+      const promptText = input.trim();
+      const optimisticUserMsg: ChatMessage = {
+        id: `temp-img-${Date.now()}`,
+        conversation_id: convId,
+        role: "user",
+        content: promptText
+          ? `${promptText}\n[Attached screenshot: ${file.name}]`
+          : `Please diagnose this IT error screenshot (${file.name}).`,
+        source_used: null,
+        citations: [],
+        verification_status: null,
+        verification_reasons: [],
+        issue_category: null,
+        suggested_priority: null,
+        needs_clarification: false,
+        suggested_next_step: null,
+        ticket_draft: null,
+        workflow_trace: null,
+        model_name: null,
+        prompt_tokens: null,
+        completion_tokens: null,
+        latency_ms: null,
+        feedback_rating: null,
+        feedback_comment: null,
+        created_at: new Date().toISOString(),
+      };
+      setMessages((prev) => [...prev, optimisticUserMsg]);
+      setInput("");
+
+      const assistantMsg = await apiClient.analyzeChatImage(
+        convId,
+        file,
+        promptText,
+        modelPreference
+      );
+      setMessages((prev) => [...prev, assistantMsg]);
+      setSelectedTraceMsgId(assistantMsg.id);
+      const updatedConvs = await apiClient.listConversations();
+      setConversations(updatedConvs);
+    } catch (err) {
+      const msg =
+        err instanceof ApiError
+          ? err.detail
+          : "Unable to analyze error screenshot.";
+      setError(msg);
+      notify(msg, "error");
+    } finally {
+      setAnalyzingImage(false);
+      setSending(false);
+      setProgressText(null);
+      if (imageInputRef.current) imageInputRef.current.value = "";
     }
   }
 
@@ -552,7 +628,20 @@ export default function EmployeeSupportPage() {
                   </span>
                 ) : null}
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  aria-label="Model provider"
+                  value={modelPreference}
+                  onChange={(e) =>
+                    setModelPreference(e.target.value as ModelPreference)
+                  }
+                  className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-700 focus:border-blue-600 focus:outline-none"
+                >
+                  <option value="auto">Auto (Groq → Gemini → Ollama)</option>
+                  <option value="groq">Groq Cloud</option>
+                  <option value="gemini">Gemini 3.5 Flash Lite</option>
+                  <option value="ollama">Local Ollama (Private)</option>
+                </select>
                 {activeConvId && messages.length > 0 ? (
                   <button
                     type="button"
@@ -880,6 +969,28 @@ export default function EmployeeSupportPage() {
                   <Loader2 className="h-4 w-4 animate-spin text-blue-600" />
                 ) : (
                   <Paperclip className="h-4 w-4" />
+                )}
+              </button>
+              <input
+                ref={imageInputRef}
+                type="file"
+                accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp"
+                aria-label="Upload error screenshot"
+                className="sr-only"
+                onChange={(e) => handleAnalyzeScreenshot(e.target.files?.[0])}
+              />
+              <button
+                type="button"
+                disabled={sending || analyzingImage}
+                onClick={() => imageInputRef.current?.click()}
+                aria-label="Analyze error screenshot"
+                title="Upload error screenshot (.png, .jpg, .webp) for multimodal vision diagnosis"
+                className="rounded-md border border-slate-300 bg-white p-2 text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                {analyzingImage ? (
+                  <Loader2 className="h-4 w-4 animate-spin text-blue-600" />
+                ) : (
+                  <ImagePlus className="h-4 w-4" />
                 )}
               </button>
               <input

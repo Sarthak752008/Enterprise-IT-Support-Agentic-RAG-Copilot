@@ -176,10 +176,26 @@ export interface RetrievalDiagnosticsResponse extends RetrievalResponse {
   rrf_candidates: RetrievedChunk[];
 }
 
+export type ModelPreference = "auto" | "groq" | "gemini" | "ollama";
+
+export interface MultiModelProvidersStatus {
+  routing_mode: ModelPreference;
+  groq: { status: string; model: string };
+  gemini: { status: string; model: string };
+  ollama: {
+    status: string;
+    model: string;
+    vision_model: string;
+    available_models: string[];
+  };
+}
+
 export interface ChatStatus {
   llm_configured: boolean;
   llm_model: string;
   tavily_configured: boolean;
+  multimodal_ready?: boolean;
+  providers?: MultiModelProvidersStatus;
 }
 
 export interface Conversation {
@@ -237,6 +253,7 @@ export interface SystemStatus {
   primary_database: string;
   mongodb_status: "connected" | "not_configured" | "unreachable";
   llm_mode: string;
+  llm_providers?: MultiModelProvidersStatus;
   vector_store: string;
   users: number;
   conversations: number;

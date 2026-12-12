@@ -1,6 +1,7 @@
 """Configurable LLM provider abstraction (Groq-compatible OpenAI chat completions)."""
 
 from abc import ABC, abstractmethod
+import base64
 from dataclasses import dataclass
 import json
 from typing import Any
@@ -25,7 +26,7 @@ class LLMResult:
 
 
 class LLMProvider(ABC):
-    """Interface for chat completion providers."""
+    """Interface for chat completion and multimodal providers."""
 
     @property
     @abstractmethod
@@ -47,6 +48,16 @@ class LLMProvider(ABC):
         json_mode: bool = False,
     ) -> LLMResult:
         """Execute a chat completion request."""
+
+    def analyze_image(
+        self,
+        *,
+        image_bytes: bytes,
+        mime_type: str,
+        prompt: str,
+    ) -> LLMResult:
+        """Analyze an image with a multimodal vision model."""
+        raise LLMProviderError("Multimodal image analysis is not supported by this provider.")
 
     def complete_json(
         self, *, system_prompt: str, user_prompt: str
@@ -151,3 +162,318 @@ class GroqCompatibleLLMProvider(LLMProvider):
             prompt_tokens=usage.get("prompt_tokens"),
             completion_tokens=usage.get("completion_tokens"),
         )
+
+
+class GeminiLLMProvider(LLMProvider):
+    """Google Gemini REST API provider supporting text and multimodal vision."""
+
+    def __init__(
+        self,
+        *,
+        api_key: str | None = None,
+        model: str | None = None,
+        timeout_seconds: int | None = None,
+    ) -> None:
+        settings = get_settings()
+        self._api_key = api_key if api_key is not None else settings.gemini_api_key
+        self._model = model or settings.gemini_model
+        self._timeout = timeout_seconds or settings.llm_timeout_seconds
+
+    @property
+    def is_configured(self) -> bool:
+        return bool(self._api_key.strip())
+
+    @property
+    def model_name(self) -> str:
+        return f"gemini/{self._model}"
+
+    def _post_generate(self, payload: dict[str, Any]) -> LLMResult:
+        if not self.is_configured:
+            raise LLMProviderError("Gemini provider is not configured (GEMINI_API_KEY is missing).")
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{self._model}:generateContent"
+        try:
+            with httpx.Client(timeout=self._timeout) as client:
+                resp = client.post(url, params={"key": self._api_key}, json=payload)
+                resp.raise_for_status()
+                data = resp.json()
+        except httpx.TimeoutException as exc:
+            raise LLMProviderError("Gemini provider request timed out.") from exc
+        except httpx.HTTPStatusError as exc:
+            raise LLMProviderError(f"Gemini provider returned HTTP {exc.response.status_code}.") from exc
+        except Exception as exc:
+            raise LLMProviderError(f"Gemini provider request failed: {exc}") from exc
+
+        candidates = data.get("candidates") or []
+        if not candidates:
+            raise LLMProviderError("Gemini provider returned no candidates.")
+        parts = candidates[0].get("content", {}).get("parts") or []
+        text = "".join(str(p.get("text", "")) for p in parts if "text" in p).strip()
+        if not text:
+            raise LLMProviderError("Gemini provider returned empty text.")
+        usage = data.get("usageMetadata") or {}
+        return LLMResult(
+            text=text,
+            model_name=f"gemini/{self._model}",
+            prompt_tokens=usage.get("promptTokenCount"),
+            completion_tokens=usage.get("candidatesTokenCount"),
+        )
+
+    def complete(
+        self,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float = 0.1,
+        json_mode: bool = False,
+    ) -> LLMResult:
+        gen_cfg: dict[str, Any] = {"temperature": temperature}
+        if json_mode:
+            gen_cfg["responseMimeType"] = "application/json"
+        payload: dict[str, Any] = {
+            "systemInstruction": {"parts": [{"text": system_prompt}]},
+            "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+            "generationConfig": gen_cfg,
+        }
+        return self._post_generate(payload)
+
+    def analyze_image(
+        self,
+        *,
+        image_bytes: bytes,
+        mime_type: str,
+        prompt: str,
+    ) -> LLMResult:
+        b64 = base64.b64encode(image_bytes).decode("ascii")
+        payload: dict[str, Any] = {
+            "contents": [
+                {
+                    "role": "user",
+                    "parts": [
+                        {"text": prompt},
+                        {"inlineData": {"mimeType": mime_type, "data": b64}},
+                    ],
+                }
+            ],
+            "generationConfig": {"temperature": 0.1},
+        }
+        return self._post_generate(payload)
+
+
+class OllamaLLMProvider(LLMProvider):
+    """Local Ollama provider for private offline text & vision inference."""
+
+    def __init__(
+        self,
+        *,
+        base_url: str | None = None,
+        model: str | None = None,
+        vision_model: str | None = None,
+        timeout_seconds: int | None = None,
+    ) -> None:
+        settings = get_settings()
+        self._base_url = (base_url or settings.ollama_base_url).rstrip("/")
+        self._root_url = self._base_url[:-3] if self._base_url.endswith("/v1") else self._base_url
+        self._model = model or settings.ollama_model
+        self._vision_model = vision_model or settings.ollama_vision_model
+        self._timeout = max(timeout_seconds or settings.llm_timeout_seconds, 45)
+
+    def list_local_models(self) -> list[str]:
+        if not self._base_url:
+            return []
+        try:
+            with httpx.Client(timeout=1.5) as client:
+                resp = client.get(f"{self._root_url}/api/tags")
+                if resp.status_code != 200:
+                    return []
+                return [str(m.get("name", "")) for m in resp.json().get("models", []) if m.get("name")]
+        except Exception:
+            return []
+
+    @property
+    def is_configured(self) -> bool:
+        models = self.list_local_models()
+        if not models:
+            return False
+        base_target = self._model.split(":")[0]
+        return any(m == self._model or m.startswith(f"{base_target}:") or m == base_target for m in models)
+
+    @property
+    def model_name(self) -> str:
+        return f"ollama/{self._model}"
+
+    def complete(
+        self,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float = 0.1,
+        json_mode: bool = False,
+    ) -> LLMResult:
+        if not self.is_configured:
+            raise LLMProviderError(f"Local Ollama model '{self._model}' is not running or not pulled.")
+        payload: dict[str, Any] = {
+            "model": self._model,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            "temperature": temperature,
+        }
+        if json_mode:
+            payload["format"] = "json"
+        try:
+            with httpx.Client(timeout=self._timeout) as client:
+                resp = client.post(f"{self._base_url}/chat/completions", json=payload)
+                resp.raise_for_status()
+                data = resp.json()
+        except Exception as exc:
+            raise LLMProviderError(f"Ollama request failed: {exc}") from exc
+
+        choices = data.get("choices") or []
+        if not choices:
+            raise LLMProviderError("Ollama returned empty choices.")
+        content = str(choices[0].get("message", {}).get("content", ""))
+        usage = data.get("usage") or {}
+        return LLMResult(
+            text=content,
+            model_name=f"ollama/{self._model}",
+            prompt_tokens=usage.get("prompt_tokens"),
+            completion_tokens=usage.get("completion_tokens"),
+        )
+
+    def analyze_image(
+        self,
+        *,
+        image_bytes: bytes,
+        mime_type: str,
+        prompt: str,
+    ) -> LLMResult:
+        models = self.list_local_models()
+        base_vision = self._vision_model.split(":")[0]
+        if not any(m == self._vision_model or m.startswith(f"{base_vision}:") for m in models):
+            raise LLMProviderError(f"Local Ollama vision model '{self._vision_model}' is not pulled.")
+        b64 = base64.b64encode(image_bytes).decode("ascii")
+        try:
+            with httpx.Client(timeout=self._timeout) as client:
+                resp = client.post(
+                    f"{self._root_url}/api/chat",
+                    json={
+                        "model": self._vision_model,
+                        "stream": False,
+                        "messages": [{"role": "user", "content": prompt, "images": [b64]}],
+                    },
+                )
+                resp.raise_for_status()
+                data = resp.json()
+        except Exception as exc:
+            raise LLMProviderError(f"Ollama vision request failed: {exc}") from exc
+        text = str(data.get("message", {}).get("content", "")).strip()
+        if not text:
+            raise LLMProviderError("Ollama vision returned empty text.")
+        return LLMResult(text=text, model_name=f"ollama/{self._vision_model}")
+
+
+class MultiModelLLMProvider(LLMProvider):
+    """Multi-model router across Groq (fast cloud), Gemini (multimodal), and Ollama (local)."""
+
+    def __init__(self, *, routing_mode: str | None = None) -> None:
+        settings = get_settings()
+        self.groq = GroqCompatibleLLMProvider()
+        self.gemini = GeminiLLMProvider()
+        self.ollama = OllamaLLMProvider()
+        self.routing_mode = (routing_mode or settings.llm_routing_mode or "auto").lower()
+
+    def _ordered_providers(self) -> list[LLMProvider]:
+        if self.routing_mode == "gemini":
+            return [self.gemini, self.groq, self.ollama]
+        if self.routing_mode == "ollama":
+            return [self.ollama, self.groq, self.gemini]
+        return [self.groq, self.gemini, self.ollama]
+
+    @property
+    def is_configured(self) -> bool:
+        return self.groq.is_configured or self.gemini.is_configured or self.ollama.is_configured
+
+    @property
+    def model_name(self) -> str:
+        for provider in self._ordered_providers():
+            if provider.is_configured:
+                return provider.model_name
+        return self.groq.model_name
+
+    def complete(
+        self,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float = 0.1,
+        json_mode: bool = False,
+    ) -> LLMResult:
+        last_error: Exception | None = None
+        for provider in self._ordered_providers():
+            if not provider.is_configured:
+                continue
+            try:
+                return provider.complete(
+                    system_prompt=system_prompt,
+                    user_prompt=user_prompt,
+                    temperature=temperature,
+                    json_mode=json_mode,
+                )
+            except LLMProviderError as exc:
+                last_error = exc
+                continue
+        if last_error is not None:
+            raise last_error
+        raise LLMProviderError("No LLM provider is configured (Groq, Gemini, or local Ollama).")
+
+    def analyze_image(
+        self,
+        *,
+        image_bytes: bytes,
+        mime_type: str,
+        prompt: str,
+    ) -> LLMResult:
+        last_error: Exception | None = None
+        vision_order: list[LLMProvider] = (
+            [self.ollama, self.gemini] if self.routing_mode == "ollama" else [self.gemini, self.ollama]
+        )
+        for provider in vision_order:
+            try:
+                return provider.analyze_image(
+                    image_bytes=image_bytes,
+                    mime_type=mime_type,
+                    prompt=prompt,
+                )
+            except LLMProviderError as exc:
+                last_error = exc
+                continue
+        if last_error is not None:
+            raise last_error
+        raise LLMProviderError("No multimodal vision provider is configured (Gemini or local Ollama vision).")
+
+
+def get_multimodel_status() -> dict[str, Any]:
+    """Return live status of Groq, Gemini, and Local Ollama providers."""
+    settings = get_settings()
+    groq = GroqCompatibleLLMProvider()
+    gemini = GeminiLLMProvider()
+    ollama = OllamaLLMProvider()
+    local_models = ollama.list_local_models()
+    return {
+        "routing_mode": settings.llm_routing_mode,
+        "groq": {
+            "status": "configured" if groq.is_configured else "not_configured",
+            "model": settings.llm_model,
+        },
+        "gemini": {
+            "status": "configured" if gemini.is_configured else "not_configured",
+            "model": settings.gemini_model,
+        },
+        "ollama": {
+            "status": "connected" if ollama.is_configured else ("online_no_model" if local_models else "offline"),
+            "model": settings.ollama_model,
+            "vision_model": settings.ollama_vision_model,
+            "available_models": local_models,
+        },
+    }

@@ -156,6 +156,7 @@ class SystemStatusOut(BaseModel):
     primary_database: str
     mongodb_status: str
     llm_mode: str
+    llm_providers: dict[str, Any] = {}
     vector_store: str
     users: int
     conversations: int
@@ -170,16 +171,22 @@ async def get_system_status(
     db: Session = Depends(get_db),
 ) -> SystemStatusOut:
     """Return live operational summary and database/LLM/vector connectivity (admin only)."""
+    from app.agents.llm import get_multimodel_status
+
     settings = get_settings()
     mongo = get_mongo_status()
+    providers = get_multimodel_status()
     org_id = current_user.organization_id
 
     primary_db = "postgresql" if settings.database_url.startswith("postgresql") else "sqlite"
-    llm_mode = (
-        f"groq ({settings.llm_model})"
-        if settings.groq_api_key.strip()
-        else "degraded (no GROQ_API_KEY)"
-    )
+    active_labels: list[str] = []
+    if providers["groq"]["status"] == "configured":
+        active_labels.append(f"Groq ({settings.llm_model})")
+    if providers["gemini"]["status"] == "configured":
+        active_labels.append(f"Gemini ({settings.gemini_model})")
+    if providers["ollama"]["status"] == "connected":
+        active_labels.append(f"Ollama ({settings.ollama_model})")
+    llm_mode = " + ".join(active_labels) if active_labels else "degraded (no LLM configured)"
 
     users_count = db.query(User).filter(User.organization_id == org_id).count()
     convs_count = db.query(Conversation).filter(Conversation.organization_id == org_id).count()
@@ -207,6 +214,7 @@ async def get_system_status(
         primary_database=primary_db,
         mongodb_status=str(mongo["status"]),
         llm_mode=llm_mode,
+        llm_providers=providers,
         vector_store=settings.vector_store_backend,
         users=users_count,
         conversations=convs_count,

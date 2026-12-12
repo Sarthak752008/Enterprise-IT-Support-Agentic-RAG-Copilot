@@ -95,6 +95,37 @@ export default function AdminOverviewPage() {
                 <span className="rounded border border-slate-200 bg-slate-50 px-2.5 py-1 text-slate-700">
                   LLM Mode: {systemStatus.llm_mode}
                 </span>
+                {systemStatus.llm_providers ? (
+                  <>
+                    <span
+                      className={`rounded border px-2.5 py-1 font-medium ${
+                        systemStatus.llm_providers.groq.status === "configured"
+                          ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                          : "border-slate-200 bg-slate-50 text-slate-600"
+                      }`}
+                    >
+                      Groq: {systemStatus.llm_providers.groq.status}
+                    </span>
+                    <span
+                      className={`rounded border px-2.5 py-1 font-medium ${
+                        systemStatus.llm_providers.gemini.status === "configured"
+                          ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                          : "border-slate-200 bg-slate-50 text-slate-600"
+                      }`}
+                    >
+                      Gemini: {systemStatus.llm_providers.gemini.status}
+                    </span>
+                    <span
+                      className={`rounded border px-2.5 py-1 font-medium ${
+                        systemStatus.llm_providers.ollama.status === "connected"
+                          ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                          : "border-slate-200 bg-slate-50 text-slate-600"
+                      }`}
+                    >
+                      Ollama: {systemStatus.llm_providers.ollama.status}
+                    </span>
+                  </>
+                ) : null}
                 <span className="rounded border border-slate-200 bg-slate-50 px-2.5 py-1 text-slate-700">
                   Vector Store: {systemStatus.vector_store}
                 </span>

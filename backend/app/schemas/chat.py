@@ -7,11 +7,13 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class ChatStatusOut(BaseModel):
-    """Availability of external AI providers."""
+    """Availability of external and local AI providers."""
 
     llm_configured: bool
     llm_model: str
     tavily_configured: bool
+    multimodal_ready: bool = False
+    providers: dict[str, Any] = {}
 
 
 class ConversationCreateRequest(BaseModel):
@@ -43,6 +45,7 @@ class ChatMessageRequest(BaseModel):
     """User message sent to the Agentic RAG Copilot."""
 
     message: str = Field(min_length=1, max_length=4000)
+    model_preference: Literal["auto", "groq", "gemini", "ollama"] = "auto"
 
 
 class ChatMessageOut(BaseModel):

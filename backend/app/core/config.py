@@ -26,6 +26,12 @@ class Settings(BaseSettings):
     groq_api_key: str = ""
     llm_base_url: str = "https://api.groq.com/openai/v1"
     llm_model: str = "llama-3.3-70b-versatile"
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-3.5-flash-lite"
+    ollama_base_url: str = "http://localhost:11434/v1"
+    ollama_model: str = "llama3.2:3b"
+    ollama_vision_model: str = "moondream"
+    llm_routing_mode: Literal["auto", "groq", "gemini", "ollama"] = "auto"
     llm_timeout_seconds: int = 30
     tavily_api_key: str = ""
     max_kb_rewrite_retries: int = 2

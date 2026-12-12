@@ -8,13 +8,18 @@ import threading
 import time
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import PlainTextResponse, StreamingResponse
 from langgraph.checkpoint.memory import MemorySaver
 from sqlalchemy.orm import Session
 
 from app.agents.graph import build_copilot_graph
-from app.agents.llm import GroqCompatibleLLMProvider, LLMProvider
+from app.agents.llm import (
+    LLMProvider,
+    LLMProviderError,
+    MultiModelLLMProvider,
+    get_multimodel_status,
+)
 from app.agents.tavily_client import TavilySearchClient
 from app.api.routes.approvals import compute_approval_hash, serialize_approval
 from app.api.routes.knowledge import get_hybrid_retriever
@@ -47,7 +52,7 @@ _shared_checkpointer = MemorySaver()
 
 def get_llm_provider() -> LLMProvider:
     """Dependency provider for LLMProvider (overridable in tests)."""
-    return GroqCompatibleLLMProvider()
+    return MultiModelLLMProvider()
 
 
 def get_tavily_client() -> TavilySearchClient:
@@ -252,11 +257,22 @@ async def get_chat_status(
     llm: LLMProvider = Depends(get_llm_provider),
     tavily: TavilySearchClient = Depends(get_tavily_client),
 ) -> ChatStatusOut:
-    """Report whether LLM and Tavily integrations are configured."""
+    """Report whether LLM, multimodal vision, and Tavily integrations are configured."""
+    providers = get_multimodel_status()
+    multimodal_ready = (
+        providers["gemini"]["status"] == "configured"
+        or providers["ollama"]["vision_model"] in providers["ollama"]["available_models"]
+        or any(
+            m.startswith(providers["ollama"]["vision_model"].split(":")[0])
+            for m in providers["ollama"]["available_models"]
+        )
+    )
     return ChatStatusOut(
         llm_configured=llm.is_configured,
         llm_model=llm.model_name,
         tavily_configured=tavily.is_configured,
+        multimodal_ready=multimodal_ready,
+        providers=providers,
     )
 
 
@@ -520,6 +536,8 @@ async def send_chat_message(
 ) -> ChatMessageOut:
     """Execute the LangGraph Agentic RAG workflow and persist the response."""
     conv = _get_owned_conversation(db, conversation_id, current_user)
+    if isinstance(llm, MultiModelLLMProvider) and payload.model_preference:
+        llm = MultiModelLLMProvider(routing_mode=payload.model_preference)
     assistant_msg = _run_copilot_turn(
         db=db,
         conv=conv,
@@ -544,6 +562,8 @@ async def stream_chat_message(
 ) -> StreamingResponse:
     """Stream safe progress events via SSE and emit the final persisted message."""
     conv = _get_owned_conversation(db, conversation_id, current_user)
+    if isinstance(llm, MultiModelLLMProvider) and payload.model_preference:
+        llm = MultiModelLLMProvider(routing_mode=payload.model_preference)
     event_queue: queue.Queue[dict[str, Any] | None] = queue.Queue()
 
     def _progress(stage: str, message: str) -> None:
@@ -578,6 +598,81 @@ async def stream_chat_message(
             yield f"event: {item['event']}\ndata: {json.dumps(item['data'])}\n\n"
 
     return StreamingResponse(_event_stream(), media_type="text/event-stream")
+
+
+_ALLOWED_IMAGE_MIME = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+}
+
+
+@router.post("/conversations/{conversation_id}/analyze-image", response_model=ChatMessageOut)
+async def analyze_screenshot_message(
+    conversation_id: str,
+    file: UploadFile = File(...),
+    question: str = Form(default=""),
+    model_preference: str = Form(default="auto"),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    retriever: HybridRetriever = Depends(get_hybrid_retriever),
+    llm: LLMProvider = Depends(get_llm_provider),
+    tavily: TavilySearchClient = Depends(get_tavily_client),
+) -> ChatMessageOut:
+    """Analyze an uploaded IT error screenshot with multimodal vision and run Agentic RAG."""
+    conv = _get_owned_conversation(db, conversation_id, current_user)
+    filename = (file.filename or "screenshot.png").lower()
+    ext = "." + filename.rsplit(".", 1)[-1] if "." in filename else ""
+    mime_type = _ALLOWED_IMAGE_MIME.get(ext)
+    if not mime_type:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Unsupported image type. Upload PNG, JPG, JPEG, or WEBP.",
+        )
+    image_bytes = await file.read()
+    if not image_bytes or len(image_bytes) > 10 * 1024 * 1024:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Image must be non-empty and under 10 MB.",
+        )
+
+    if isinstance(llm, MultiModelLLMProvider) and model_preference in {"auto", "groq", "gemini", "ollama"}:
+        llm = MultiModelLLMProvider(routing_mode=model_preference)
+
+    vision_prompt = (
+        "You are an enterprise IT support vision analyzer. "
+        "Extract any visible error codes, application names, status messages, hostnames, or UI symptoms "
+        "from this screenshot concisely in 3-5 sentences. Do not invent details not visible."
+    )
+    try:
+        vision_res = llm.analyze_image(
+            image_bytes=image_bytes,
+            mime_type=mime_type,
+            prompt=vision_prompt,
+        )
+        vision_summary = vision_res.text.strip()
+    except LLMProviderError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Multimodal vision analysis unavailable: {exc}",
+        ) from exc
+
+    user_q = question.strip() or "Please diagnose this IT error screenshot."
+    combined_prompt = (
+        f"{user_q}\n\n"
+        f"[Screenshot Visual Analysis ({file.filename})]: {vision_summary}"
+    )
+    assistant_msg = _run_copilot_turn(
+        db=db,
+        conv=conv,
+        user=current_user,
+        question=combined_prompt,
+        retriever=retriever,
+        llm=llm,
+        tavily=tavily,
+    )
+    return _serialize_message(assistant_msg, current_user, db)
 
 
 @router.post("/messages/{message_id}/feedback", response_model=ChatMessageOut)

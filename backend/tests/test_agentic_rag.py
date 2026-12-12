@@ -535,3 +535,79 @@ def test_system_status_endpoint_rbac(
     assert "tickets" in data
     assert "shared_docs" in data
     assert "private_uploads" in data
+    assert "llm_providers" in data
+
+
+def test_multimodel_router_fallback_and_screenshot_analysis(
+    client: TestClient,
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    from app.agents.llm import LLMProviderError, LLMResult, MultiModelLLMProvider
+
+    class FakeVisionLLMProvider(FakeMockLLMProvider):
+        def analyze_image(self, *, image_bytes: bytes, mime_type: str, prompt: str) -> LLMResult:
+            assert len(image_bytes) > 0
+            assert mime_type == "image/png"
+            return LLMResult(
+                text="AcmeVPN client dialog showing ERR_VPN_401 on laptop-042.",
+                model_name="gemini/gemini-3.5-flash-lite",
+            )
+
+    # 1. Verify MultiModelLLMProvider automatic fallback (Groq fails -> Gemini succeeds)
+    router = MultiModelLLMProvider(routing_mode="auto")
+
+    class FailingProvider:
+        is_configured = True
+        model_name = "mock-groq"
+
+        def complete(self, **kwargs):
+            raise LLMProviderError("429 rate limit")
+
+    class BackupProvider:
+        is_configured = True
+        model_name = "gemini/gemini-3.5-flash-lite"
+
+        def complete(self, **kwargs):
+            return LLMResult(text="Fallback OK", model_name=self.model_name)
+
+    router.groq = FailingProvider()  # type: ignore[assignment]
+    router.gemini = BackupProvider()  # type: ignore[assignment]
+    fallback_res = router.complete(system_prompt="s", user_prompt="u")
+    assert fallback_res.text == "Fallback OK"
+    assert fallback_res.model_name == "gemini/gemini-3.5-flash-lite"
+
+    # 2. Verify /analyze-image endpoint runs vision + Agentic RAG + Approval Gate
+    retriever, _ = _setup_data(db_session, tmp_path)
+    app.dependency_overrides[get_hybrid_retriever] = lambda: retriever
+    app.dependency_overrides[get_llm_provider] = lambda: FakeVisionLLMProvider(configured=True)
+    app.dependency_overrides[get_tavily_client] = lambda: FakeMockTavilyClient(configured=False)
+
+    try:
+        emp_headers = _login(client, "emp1@m5.com")
+        conv_id = client.post(
+            "/api/v1/chat/conversations",
+            headers=emp_headers,
+            json={"title": "Screenshot Diag"},
+        ).json()["id"]
+
+        bad = client.post(
+            f"/api/v1/chat/conversations/{conv_id}/analyze-image",
+            headers=emp_headers,
+            files={"file": ("bad.exe", b"MZ", "application/octet-stream")},
+        )
+        assert bad.status_code == 400
+
+        res = client.post(
+            f"/api/v1/chat/conversations/{conv_id}/analyze-image",
+            headers=emp_headers,
+            files={"file": ("vpn_error.png", b"\x89PNG\r\n\x1a\nfake", "image/png")},
+            data={"question": "How do I fix ERR_VPN_401?", "model_preference": "gemini"},
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body["source_used"] == "private_kb"
+        assert body["approval_request"] is not None
+        assert body["approval_request"]["action_name"] == "reset_vpn_client_profile"
+    finally:
+        app.dependency_overrides.clear()

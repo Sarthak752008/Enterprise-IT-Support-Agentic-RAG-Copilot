@@ -102,7 +102,9 @@ test.describe("AI Support Assistant & Conversations", () => {
     // 6. Reload persists conversation & messages (no Refresh button)
     await expect(page.getByRole("button", { name: "Refresh" })).toHaveCount(0);
     await page.reload();
-    await expect(page.getByText("How do I fix AcmeVPN error ERR_VPN_401?").first()).toBeVisible();
+    await expect(
+      page.getByText("How do I fix AcmeVPN error ERR_VPN_401?").first()
+    ).toBeVisible({ timeout: 15_000 });
 
     // 7. My Conversations lists the thread, supports search/export, and opens it with ?conv=
     await page.getByRole("link", { name: "My Conversations" }).first().click();

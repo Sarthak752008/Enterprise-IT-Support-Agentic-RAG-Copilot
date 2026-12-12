@@ -10,6 +10,7 @@ import type {
   DraftConfirmResponse,
   HealthStatus,
   KnowledgeDocument,
+  ModelPreference,
   ObservabilityMetrics,
   PaginatedAuditLogsResponse,
   PaginatedDocumentsResponse,
@@ -467,12 +468,35 @@ export const apiClient = {
     );
   },
 
-  sendChatMessage(conversationId: string, message: string): Promise<ChatMessage> {
+  sendChatMessage(
+    conversationId: string,
+    message: string,
+    modelPreference: ModelPreference = "auto"
+  ): Promise<ChatMessage> {
     return apiRequest<ChatMessage>(
       `/api/v1/chat/conversations/${conversationId}/messages`,
       {
         method: "POST",
-        body: JSON.stringify({ message }),
+        body: JSON.stringify({ message, model_preference: modelPreference }),
+      }
+    );
+  },
+
+  analyzeChatImage(
+    conversationId: string,
+    file: File,
+    question = "",
+    modelPreference: ModelPreference = "auto"
+  ): Promise<ChatMessage> {
+    const formData = new FormData();
+    formData.append("file", file);
+    formData.append("question", question);
+    formData.append("model_preference", modelPreference);
+    return apiRequest<ChatMessage>(
+      `/api/v1/chat/conversations/${conversationId}/analyze-image`,
+      {
+        method: "POST",
+        body: formData,
       }
     );
   },
@@ -480,7 +504,8 @@ export const apiClient = {
   async streamChatMessage(
     conversationId: string,
     message: string,
-    onProgress: (stage: string, text: string) => void
+    onProgress: (stage: string, text: string) => void,
+    modelPreference: ModelPreference = "auto"
   ): Promise<ChatMessage> {
     const headers = new Headers({ "Content-Type": "application/json" });
     if (inMemoryAccessToken) {
@@ -492,11 +517,11 @@ export const apiClient = {
         method: "POST",
         headers,
         credentials: "include",
-        body: JSON.stringify({ message }),
+        body: JSON.stringify({ message, model_preference: modelPreference }),
       }
     );
     if (!response.ok || !response.body) {
-      return apiClient.sendChatMessage(conversationId, message);
+      return apiClient.sendChatMessage(conversationId, message, modelPreference);
     }
 
     const reader = response.body.getReader();
