@@ -64,19 +64,24 @@ test.describe("AI Support Assistant & Conversations", () => {
     await expect(page.getByText("Evidence Grading")).toBeVisible();
     await page.getByRole("button", { name: "Close Agent Trace" }).click();
 
-    // 5. Reload persists conversation & messages (no Refresh button)
+    // 5. Filter chat history and verify Export (.md) button
+    await expect(page.getByLabel("Filter chat history")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Export (.md)" })).toBeVisible();
+
+    // 6. Reload persists conversation & messages (no Refresh button)
     await expect(page.getByRole("button", { name: "Refresh" })).toHaveCount(0);
     await page.reload();
     await expect(page.getByText("How do I fix AcmeVPN error ERR_VPN_401?").first()).toBeVisible();
 
-    // 6. My Conversations lists the thread and opens it with ?conv=
+    // 7. My Conversations lists the thread, supports search/export, and opens it with ?conv=
     await page.getByRole("link", { name: "My Conversations" }).first().click();
     await page.waitForURL("**/employee/conversations");
+    await expect(page.getByLabel("Search conversations")).toBeVisible();
     await expect(page.getByRole("link", { name: "Open Chat" }).first()).toBeVisible();
     await page.getByRole("link", { name: "Open Chat" }).first().click();
     await page.waitForURL("**/employee/support?conv=*");
 
-    // 7. Delete All Chats from AI Support with confirmation dialog
+    // 8. Delete All Chats from AI Support with confirmation dialog
     await page.getByRole("button", { name: "Delete All Chats" }).first().click();
     await expect(page.getByRole("dialog")).toBeVisible();
     await page.getByRole("dialog").getByRole("button", { name: "Delete All Chats" }).click();

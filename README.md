@@ -105,3 +105,7 @@ See [.env.example](.env.example) for all configuration options:
 - [Development Roadmap](docs/development.md)
 - [Final Release Report](docs/FINAL_RELEASE_REPORT.md)
 - [Third-Party References & Attribution](docs/third_party_references.md)
+
+### Recent Enhancements
+- **Conversation Management**: Search/filter chat history, rename conversations (`PATCH /api/v1/chat/conversations/{id}`), export transcripts as Markdown (`GET /api/v1/chat/conversations/{id}/export`), and bulk-delete chats.
+- **In-Chat Knowledge Ingestion & Tracing**: Modal-based document ingestion (supports `admin` role or `X-Admin-API-Key` via `ADMIN_API_KEY`) and collapsible LangGraph Agent Trace panel.
