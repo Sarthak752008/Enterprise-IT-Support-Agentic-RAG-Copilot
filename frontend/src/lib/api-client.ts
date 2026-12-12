@@ -4,6 +4,7 @@ import type {
   ChatMessage,
   ChatStatus,
   Conversation,
+  DocumentContentResponse,
   DocumentUploadResponse,
   DraftConfirmResponse,
   HealthStatus,
@@ -273,6 +274,55 @@ export const apiClient = {
     );
   },
 
+  createDocInEditor(payload: {
+    title: string;
+    content: string;
+    access_scope?: "organization" | "role_restricted";
+    allowed_roles?: string[];
+  }): Promise<DocumentUploadResponse> {
+    return apiRequest<DocumentUploadResponse>(
+      "/api/v1/knowledge/documents/create-doc",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+
+  getDocumentContent(documentId: string): Promise<DocumentContentResponse> {
+    return apiRequest<DocumentContentResponse>(
+      `/api/v1/knowledge/documents/${documentId}/content`
+    );
+  },
+
+  updateDocInEditor(
+    documentId: string,
+    payload: { title: string; content: string }
+  ): Promise<DocumentUploadResponse> {
+    return apiRequest<DocumentUploadResponse>(
+      `/api/v1/knowledge/documents/${documentId}/content`,
+      {
+        method: "PUT",
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+
+  async downloadDocumentBlob(documentId: string): Promise<Blob> {
+    const headers = new Headers();
+    if (inMemoryAccessToken) {
+      headers.set("Authorization", `Bearer ${inMemoryAccessToken}`);
+    }
+    const res = await fetch(
+      `${API_BASE_URL}/api/v1/knowledge/documents/${documentId}/download`,
+      { headers, credentials: "include" }
+    );
+    if (!res.ok) {
+      throw new ApiError(res.status, "Unable to download document.");
+    }
+    return res.blob();
+  },
+
   searchKnowledgePreview(
     q: string,
     fileType?: string
@@ -362,6 +412,29 @@ export const apiClient = {
     return apiRequest<{ detail: string }>("/api/v1/chat/conversations", {
       method: "DELETE",
     });
+  },
+
+  listConversationDocuments(
+    conversationId: string
+  ): Promise<KnowledgeDocument[]> {
+    return apiRequest<KnowledgeDocument[]>(
+      `/api/v1/chat/conversations/${conversationId}/documents`
+    );
+  },
+
+  uploadConversationDocument(
+    conversationId: string,
+    file: File
+  ): Promise<DocumentUploadResponse> {
+    const formData = new FormData();
+    formData.append("file", file);
+    return apiRequest<DocumentUploadResponse>(
+      `/api/v1/chat/conversations/${conversationId}/documents`,
+      {
+        method: "POST",
+        body: formData,
+      }
+    );
   },
 
   listConversationMessages(conversationId: string): Promise<ChatMessage[]> {

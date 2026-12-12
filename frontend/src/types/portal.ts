@@ -99,6 +99,16 @@ export interface DocumentUploadResponse {
   deduplicated: boolean;
 }
 
+export interface DocumentContentResponse {
+  id: string;
+  title: string;
+  original_filename: string;
+  file_type: string;
+  version: number;
+  editable: boolean;
+  content: string;
+}
+
 export interface PaginatedDocumentsResponse {
   items: KnowledgeDocument[];
   total: number;

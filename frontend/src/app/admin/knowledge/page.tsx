@@ -3,6 +3,10 @@
 import { useEffect, useState } from "react";
 import {
   Archive,
+  Download,
+  Eye,
+  FileEdit,
+  FilePlus2,
   FileUp,
   RefreshCw,
   Search,
@@ -10,6 +14,8 @@ import {
   X,
 } from "lucide-react";
 import { AdminShell } from "@/components/portals/AdminShell";
+import { DocsEditorModal } from "@/components/DocsEditorModal";
+import { DocumentReaderModal } from "@/components/DocumentReaderModal";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { DataTable, type Column } from "@/components/ui/DataTable";
 import { StatusBadge } from "@/components/ui/StatusBadge";
@@ -43,6 +49,9 @@ export default function AdminKnowledgePage() {
   const [error, setError] = useState<string | null>(null);
 
   const [searchQuery, setSearchQuery] = useState("");
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [editorDocId, setEditorDocId] = useState<string | null>(null);
+  const [readerDocId, setReaderDocId] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState("");
 
   // Upload dialog state
@@ -225,13 +234,58 @@ export default function AdminKnowledgePage() {
       key: "actions",
       header: "Actions",
       render: (row) => (
-        <div className="flex items-center gap-3 text-xs">
+        <div className="flex flex-wrap items-center gap-2.5 text-xs">
+          <button
+            type="button"
+            onClick={() => setReaderDocId(row.id)}
+            className="inline-flex items-center gap-1 font-medium text-slate-700 hover:text-blue-600 hover:underline"
+          >
+            <Eye className="h-3 w-3" />
+            View
+          </button>
           <button
             type="button"
             onClick={() => setDetailDoc(row)}
             className="font-medium text-slate-700 hover:underline"
           >
             Details
+          </button>
+          {row.status !== "archived" && (row.file_type === "md" || row.file_type === "txt") ? (
+            <button
+              type="button"
+              onClick={() => {
+                setEditorDocId(row.id);
+                setEditorOpen(true);
+              }}
+              className="inline-flex items-center gap-1 font-medium text-blue-600 hover:underline"
+            >
+              <FileEdit className="h-3 w-3" />
+              Edit in Docs
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={async () => {
+              try {
+                const blob = await apiClient.downloadDocumentBlob(row.id);
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement("a");
+                a.href = url;
+                a.download = row.original_filename;
+                a.click();
+                URL.revokeObjectURL(url);
+                notify("Document downloaded.", "success");
+              } catch (err) {
+                notify(
+                  err instanceof ApiError ? err.detail : "Download failed.",
+                  "error"
+                );
+              }
+            }}
+            className="inline-flex items-center gap-1 font-medium text-slate-700 hover:text-blue-600 hover:underline"
+          >
+            <Download className="h-3 w-3" />
+            Download
           </button>
           {row.status !== "archived" ? (
             <>
@@ -264,17 +318,30 @@ export default function AdminKnowledgePage() {
         title="Knowledge Base"
         description={`Upload, index, and manage the IT guides that power AI Support answers (${total} total).`}
         actions={
-          <button
-            type="button"
-            onClick={() => {
-              setUploadError(null);
-              setUploadOpen(true);
-            }}
-            className="inline-flex items-center gap-2 rounded-md bg-blue-600 px-3.5 py-2 text-sm font-medium text-white hover:bg-blue-700"
-          >
-            <Upload className="h-4 w-4" />
-            Upload Document
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setEditorDocId(null);
+                setEditorOpen(true);
+              }}
+              className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+            >
+              <FilePlus2 className="h-4 w-4" />
+              New Doc (Editor)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setUploadError(null);
+                setUploadOpen(true);
+              }}
+              className="inline-flex items-center gap-2 rounded-md bg-blue-600 px-3.5 py-2 text-sm font-medium text-white hover:bg-blue-700"
+            >
+              <Upload className="h-4 w-4" />
+              Upload Document
+            </button>
+          </div>
         }
       />
 
@@ -544,6 +611,24 @@ export default function AdminKnowledgePage() {
         isSubmitting={actionLoading}
         onConfirm={executeConfirm}
         onCancel={() => setConfirmAction(null)}
+      />
+
+      <DocsEditorModal
+        open={editorOpen}
+        documentId={editorDocId}
+        onClose={() => setEditorOpen(false)}
+        onSaved={(res) => {
+          notify(
+            `Saved "${res.document.title}" (v${res.document.version}, ${res.document.chunk_count} chunks).`,
+            "success"
+          );
+          loadDocuments();
+        }}
+      />
+
+      <DocumentReaderModal
+        documentId={readerDocId}
+        onClose={() => setReaderDocId(null)}
       />
     </AdminShell>
   );

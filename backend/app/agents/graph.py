@@ -234,6 +234,7 @@ def build_copilot_graph(
             user_role=state.get("user_role", "employee"),
             top_k=settings.retrieval_top_k,
             mode="hybrid",
+            conversation_id=state.get("conversation_id"),
         )
         chunks = [
             {

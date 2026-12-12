@@ -41,6 +41,7 @@ def ingest_uploaded_document(
     raw_bytes: bytes,
     access_scope: AccessScope = AccessScope.ORGANIZATION,
     allowed_roles: list[str] | None = None,
+    conversation_id: str | None = None,
     storage: StorageBackend | None = None,
     index_adapter: VectorIndexAdapter | None = None,
 ) -> tuple[Document, IngestionJob, bool]:
@@ -66,6 +67,7 @@ def ingest_uploaded_document(
         .filter(
             Document.organization_id == organization_id,
             Document.checksum == checksum,
+            Document.conversation_id == conversation_id,
             Document.status != DocumentStatus.ARCHIVED,
         )
         .first()
@@ -121,6 +123,7 @@ def ingest_uploaded_document(
         checksum=checksum,
         storage_key=storage_key,
         uploaded_by=uploaded_by,
+        conversation_id=conversation_id,
         access_scope=access_scope,
         allowed_roles=roles,
         version=1,
@@ -157,6 +160,7 @@ def ingest_uploaded_document(
         DocumentChunk(
             document_id=doc.id,
             organization_id=organization_id,
+            conversation_id=conversation_id,
             page_number=draft.page_number,
             section_title=draft.section_title,
             chunk_index=draft.chunk_index,
@@ -287,3 +291,49 @@ def archive_document(
     db.commit()
     db.refresh(doc)
     return doc
+
+
+def update_document_content(
+    *,
+    db: Session,
+    doc: Document,
+    title: str,
+    content_text: str,
+    storage: StorageBackend | None = None,
+    index_adapter: VectorIndexAdapter | None = None,
+) -> tuple[Document, IngestionJob]:
+    """Update a text/markdown document's title & content from the Docs Editor, creating a new version."""
+    settings = get_settings()
+    storage = storage or LocalFileStorage()
+    index_adapter = index_adapter or ActiveVectorIndexAdapter()
+
+    raw_bytes = content_text.encode("utf-8")
+    max_bytes = settings.max_upload_size_mb * 1024 * 1024
+    if not content_text.strip():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Document content cannot be empty.",
+        )
+    if len(raw_bytes) > max_bytes:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Document exceeds maximum allowed size of {settings.max_upload_size_mb} MB.",
+        )
+
+    ext = doc.file_type if doc.file_type in {"md", "txt"} else "md"
+    filename = doc.original_filename if doc.original_filename.endswith((".md", ".txt")) else f"{doc.id}.md"
+    new_storage_key = storage.save(
+        organization_id=doc.organization_id, filename=filename, content=raw_bytes
+    )
+
+    doc.title = title.strip() or doc.title
+    doc.file_type = ext
+    doc.original_filename = filename
+    doc.file_size = len(raw_bytes)
+    doc.checksum = hashlib.sha256(raw_bytes).hexdigest()
+    doc.storage_key = new_storage_key
+    db.flush()
+
+    return reprocess_document(
+        db=db, doc=doc, storage=storage, index_adapter=index_adapter
+    )

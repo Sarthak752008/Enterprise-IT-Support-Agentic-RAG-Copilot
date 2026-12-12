@@ -1,8 +1,10 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { BookOpen, FileText, Search } from "lucide-react";
+import { BookOpen, Download, Eye, FileText, Search } from "lucide-react";
 import { ApiError, apiClient } from "@/lib/api-client";
+import { DocumentReaderModal } from "@/components/DocumentReaderModal";
+import { useToast } from "@/components/ui/Toast";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { EmptyState } from "@/components/ui/EmptyState";
@@ -24,9 +26,11 @@ export function KnowledgeSearchView({
 }: {
   enableDiagnostics?: boolean;
 }) {
+  const { notify } = useToast();
   const [query, setQuery] = useState("");
   const [fileType, setFileType] = useState("");
   const [docs, setDocs] = useState<KnowledgeDocument[]>([]);
+  const [readerDocId, setReaderDocId] = useState<string | null>(null);
   const [retrieval, setRetrieval] = useState<RetrievalResponse | null>(null);
   const [diagnostics, setDiagnostics] =
     useState<RetrievalDiagnosticsResponse | null>(null);
@@ -224,6 +228,16 @@ export function KnowledgeSearchView({
                   <p className="text-sm text-slate-700 whitespace-pre-line">
                     {chunk.content}
                   </p>
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setReaderDocId(chunk.document_id)}
+                      className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:underline"
+                    >
+                      <Eye className="h-3.5 w-3.5" />
+                      Open Full Document
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
@@ -317,20 +331,58 @@ export function KnowledgeSearchView({
                   <p className="text-sm font-medium text-slate-900">
                     {doc.title}
                   </p>
-                  <p className="text-xs text-slate-500">
+                  <p className="text-xs text-slate-600">
                     {doc.original_filename} · v{doc.version} · {doc.chunk_count}{" "}
                     chunks
                   </p>
                 </div>
-                <StatusBadge
-                  label={formatStatusLabel(doc.status)}
-                  variant={doc.status}
-                />
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <StatusBadge
+                    label={formatStatusLabel(doc.status)}
+                    variant={doc.status}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setReaderDocId(doc.id)}
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    <Eye className="h-3.5 w-3.5" />
+                    View
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        const blob = await apiClient.downloadDocumentBlob(doc.id);
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement("a");
+                        a.href = url;
+                        a.download = doc.original_filename;
+                        a.click();
+                        URL.revokeObjectURL(url);
+                        notify("Document downloaded.", "success");
+                      } catch (err) {
+                        notify(
+                          err instanceof ApiError ? err.detail : "Download failed.",
+                          "error"
+                        );
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Download
+                  </button>
+                </div>
               </div>
             ))}
           </div>
         </div>
       )}
+      <DocumentReaderModal
+        documentId={readerDocId}
+        onClose={() => setReaderDocId(null)}
+      />
     </div>
   );
 }

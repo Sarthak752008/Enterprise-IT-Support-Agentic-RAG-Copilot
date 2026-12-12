@@ -1,7 +1,7 @@
 """Pydantic schemas for Knowledge Base documents, ingestion jobs, and search preview."""
 
 from datetime import datetime
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.models.document import AccessScope, DocumentStatus, JobStatus
 
@@ -52,6 +52,34 @@ class DocumentUploadResponse(BaseModel):
     document: DocumentOut
     job: IngestionJobOut
     deduplicated: bool
+
+
+class CreateDocRequest(BaseModel):
+    """Create a new Markdown document directly from the Docs Editor."""
+
+    title: str = Field(min_length=1, max_length=255)
+    content: str = Field(min_length=1)
+    access_scope: AccessScope = AccessScope.ORGANIZATION
+    allowed_roles: list[str] | None = None
+
+
+class UpdateDocContentRequest(BaseModel):
+    """Update an existing Markdown/text document from the Docs Editor."""
+
+    title: str = Field(min_length=1, max_length=255)
+    content: str = Field(min_length=1)
+
+
+class DocumentContentOut(BaseModel):
+    """Document content payload for the in-app Reader and Docs Editor."""
+
+    id: str
+    title: str
+    original_filename: str
+    file_type: str
+    version: int
+    editable: bool
+    content: str
 
 
 class PaginatedDocumentsResponse(BaseModel):

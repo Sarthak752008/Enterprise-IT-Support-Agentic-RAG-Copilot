@@ -14,6 +14,7 @@ import {
   FileUp,
   Loader2,
   MessageSquarePlus,
+  Paperclip,
   Search,
   Send,
   Sparkles,
@@ -36,7 +37,12 @@ import { LoadingState } from "@/components/ui/LoadingState";
 import { useToast } from "@/components/ui/Toast";
 import { ApiError, apiClient } from "@/lib/api-client";
 import { useAuth } from "@/lib/auth-context";
-import type { ChatMessage, ChatStatus, Conversation } from "@/types/portal";
+import type {
+  ChatMessage,
+  ChatStatus,
+  Conversation,
+  KnowledgeDocument,
+} from "@/types/portal";
 
 const SUGGESTED_STARTERS = [
   "Hello",
@@ -87,6 +93,9 @@ export default function EmployeeSupportPage() {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [expandedCitKey, setExpandedCitKey] = useState<string | null>(null);
   const [chatFilter, setChatFilter] = useState("");
+  const [attachedDocs, setAttachedDocs] = useState<KnowledgeDocument[]>([]);
+  const [attaching, setAttaching] = useState(false);
+  const attachInputRef = useRef<HTMLInputElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   async function initWorkspace(preferredConvId?: string | null) {
@@ -105,11 +114,16 @@ export default function EmployeeSupportPage() {
           : convs[0]?.id ?? null;
       if (targetId) {
         setActiveConvId(targetId);
-        const msgs = await apiClient.listConversationMessages(targetId);
+        const [msgs, atts] = await Promise.all([
+          apiClient.listConversationMessages(targetId),
+          apiClient.listConversationDocuments(targetId),
+        ]);
         setMessages(msgs);
+        setAttachedDocs(atts);
       } else {
         setActiveConvId(null);
         setMessages([]);
+        setAttachedDocs([]);
       }
     } catch (err) {
       setError(
@@ -140,8 +154,12 @@ export default function EmployeeSupportPage() {
     setSelectedTraceMsgId(null);
     setError(null);
     try {
-      const msgs = await apiClient.listConversationMessages(convId);
+      const [msgs, atts] = await Promise.all([
+        apiClient.listConversationMessages(convId),
+        apiClient.listConversationDocuments(convId),
+      ]);
       setMessages(msgs);
+      setAttachedDocs(atts);
     } catch (err) {
       notify(
         err instanceof ApiError ? err.detail : "Failed to load messages.",
@@ -156,6 +174,7 @@ export default function EmployeeSupportPage() {
       setConversations((prev) => [created, ...prev]);
       setActiveConvId(created.id);
       setMessages([]);
+      setAttachedDocs([]);
       setLiveTraceEvents([]);
       setSelectedTraceMsgId(null);
     } catch (err) {
@@ -202,6 +221,7 @@ export default function EmployeeSupportPage() {
       setConversations([]);
       setActiveConvId(null);
       setMessages([]);
+      setAttachedDocs([]);
       setLiveTraceEvents([]);
       setSelectedTraceMsgId(null);
       notify("All chats deleted.", "success");
@@ -318,6 +338,35 @@ export default function EmployeeSupportPage() {
       );
     } catch {
       notify("Unable to copy to clipboard.", "error");
+    }
+  }
+
+  async function handleAttachFile(file: File | undefined) {
+    if (!file) return;
+    setAttaching(true);
+    try {
+      let convId = activeConvId;
+      if (!convId) {
+        const created = await apiClient.createConversation(
+          `Attachment: ${file.name}`.slice(0, 60)
+        );
+        convId = created.id;
+        setConversations((prev) => [created, ...prev]);
+        setActiveConvId(convId);
+      }
+      const res = await apiClient.uploadConversationDocument(convId, file);
+      setAttachedDocs((prev) =>
+        prev.some((d) => d.id === res.document.id) ? prev : [res.document, ...prev]
+      );
+      notify(`Attached "${res.document.original_filename}" to this chat.`, "success");
+    } catch (err) {
+      notify(
+        err instanceof ApiError ? err.detail : "Unable to attach file.",
+        "error"
+      );
+    } finally {
+      setAttaching(false);
+      if (attachInputRef.current) attachInputRef.current.value = "";
     }
   }
 
@@ -760,6 +809,25 @@ export default function EmployeeSupportPage() {
               <div ref={messagesEndRef} />
             </div>
 
+            {attachedDocs.length > 0 ? (
+              <div className="border-t border-slate-200 bg-slate-50 px-3 py-2 flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-medium text-slate-600">
+                  Private chat files:
+                </span>
+                {attachedDocs.map((doc) => (
+                  <span
+                    key={doc.id}
+                    className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] text-slate-700"
+                  >
+                    <FileText className="h-3 w-3 text-blue-600" />
+                    <span className="max-w-[160px] truncate">
+                      {doc.original_filename}
+                    </span>
+                  </span>
+                ))}
+              </div>
+            ) : null}
+
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -767,6 +835,28 @@ export default function EmployeeSupportPage() {
               }}
               className="border-t border-slate-200 p-3 flex items-center gap-2"
             >
+              <input
+                ref={attachInputRef}
+                type="file"
+                accept=".pdf,.txt,.md,.docx"
+                aria-label="Attach private file to chat"
+                className="sr-only"
+                onChange={(e) => handleAttachFile(e.target.files?.[0])}
+              />
+              <button
+                type="button"
+                disabled={sending || attaching}
+                onClick={() => attachInputRef.current?.click()}
+                aria-label="Attach private file"
+                title="Attach private file (.pdf, .txt, .md, .docx) to this chat"
+                className="rounded-md border border-slate-300 bg-white p-2 text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                {attaching ? (
+                  <Loader2 className="h-4 w-4 animate-spin text-blue-600" />
+                ) : (
+                  <Paperclip className="h-4 w-4" />
+                )}
+              </button>
               <input
                 type="text"
                 aria-label="Describe your IT issue"

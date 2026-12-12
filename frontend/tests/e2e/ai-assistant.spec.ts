@@ -64,7 +64,14 @@ test.describe("AI Support Assistant & Conversations", () => {
     await expect(page.getByText("Evidence Grading")).toBeVisible();
     await page.getByRole("button", { name: "Close Agent Trace" }).click();
 
-    // 5. Filter chat history and verify Export (.md) button
+    // 5. Attach a private file to the conversation, filter chat history, and verify Export (.md)
+    await page.getByLabel("Attach private file to chat").setInputFiles({
+      name: "local-diag.txt",
+      mimeType: "text/plain",
+      buffer: Buffer.from("Diagnostic adapter log ERR_LOCAL_777"),
+    });
+    await expect(page.getByText("Private chat files:")).toBeVisible({ timeout: 25_000 });
+    await expect(page.getByText("local-diag.txt", { exact: true })).toBeVisible();
     await expect(page.getByLabel("Filter chat history")).toBeVisible();
     await expect(page.getByRole("button", { name: "Export (.md)" })).toBeVisible();
 

@@ -327,6 +327,38 @@ def test_agentic_rag_routes_tavily_safety_retry_and_isolation(
         )
         assert iso_export.status_code == 404
 
+        # 8.6 Per-conversation private attachment & secret redaction
+        att_res = client.post(
+            f"/api/v1/chat/conversations/{conv_id}/documents",
+            headers=emp1_headers,
+            files={"file": ("diag.txt", b"Local adapter log: ERR_LOCAL_777", "text/plain")},
+        )
+        assert att_res.status_code == 201
+        att_list = client.get(
+            f"/api/v1/chat/conversations/{conv_id}/documents",
+            headers=emp1_headers,
+        )
+        assert att_list.status_code == 200
+        assert len(att_list.json()) == 1
+        assert (
+            client.get(
+                f"/api/v1/chat/conversations/{conv_id}/documents",
+                headers=emp2_headers,
+            ).status_code
+            == 404
+        )
+        secret_turn = client.post(
+            f"/api/v1/chat/conversations/{conv_id}/messages",
+            headers=emp1_headers,
+            json={"message": "hello password=SuperSecret123!"},
+        )
+        assert secret_turn.status_code == 200
+        msgs_after = client.get(
+            f"/api/v1/chat/conversations/{conv_id}/messages",
+            headers=emp1_headers,
+        ).json()
+        assert any("[REDACTED]" in m["content"] and "SuperSecret123!" not in m["content"] for m in msgs_after)
+
         # 9. Cross-user conversation deletion is rejected (404), owner can delete
         iso_del = client.delete(
             f"/api/v1/chat/conversations/{conv_id}",

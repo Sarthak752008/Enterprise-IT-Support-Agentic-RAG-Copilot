@@ -215,6 +215,54 @@ def test_upload_md_docx_dedup_reprocess_archive_and_acl(
     )
     assert after_arch.json()["total"] == 0
 
+    # Docs Editor: create, read content, update version, and download
+    created_doc = client.post(
+        "/api/v1/knowledge/documents/create-doc",
+        headers=admin_a_headers,
+        json={
+            "title": "Docs Editor Guide",
+            "content": "# Docs Editor Guide\nInitial troubleshooting steps.",
+            "access_scope": "organization",
+        },
+    )
+    assert created_doc.status_code == 201
+    ed_id = created_doc.json()["document"]["id"]
+    assert created_doc.json()["document"]["version"] == 1
+
+    content_res = client.get(
+        f"/api/v1/knowledge/documents/{ed_id}/content",
+        headers=emp_a_headers,
+    )
+    assert content_res.status_code == 200
+    assert content_res.json()["editable"] is True
+    assert "Initial troubleshooting steps." in content_res.json()["content"]
+
+    upd_res = client.put(
+        f"/api/v1/knowledge/documents/{ed_id}/content",
+        headers=admin_a_headers,
+        json={
+            "title": "Docs Editor Guide v2",
+            "content": "# Docs Editor Guide v2\nUpdated troubleshooting steps.",
+        },
+    )
+    assert upd_res.status_code == 200
+    assert upd_res.json()["document"]["version"] == 2
+
+    dl_res = client.get(
+        f"/api/v1/knowledge/documents/{ed_id}/download",
+        headers=emp_a_headers,
+    )
+    assert dl_res.status_code == 200
+    assert b"Updated troubleshooting steps." in dl_res.content
+
+    # Employee cannot edit in Docs Editor
+    emp_edit = client.put(
+        f"/api/v1/knowledge/documents/{ed_id}/content",
+        headers=emp_a_headers,
+        json={"title": "Hacked", "content": "Hacked"},
+    )
+    assert emp_edit.status_code == 403
+
 
 def test_invalid_files_scanned_pdf_and_size_limit(
     client: TestClient,

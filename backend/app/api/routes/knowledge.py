@@ -4,6 +4,7 @@ import json
 import secrets
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile, status
+from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
 from app.auth.dependencies import get_current_user, require_any_role, require_role
@@ -21,11 +22,15 @@ from app.rag.ingestion import (
     archive_document,
     ingest_uploaded_document,
     reprocess_document,
+    update_document_content,
 )
 from app.rag.retriever import HybridRetriever
 from app.services.audit_service import record_audit_event
+from app.services.storage import LocalFileStorage
 from app.schemas.knowledge import (
+    CreateDocRequest,
     DiagnosticCandidateOut,
+    DocumentContentOut,
     DocumentOut,
     DocumentUploadResponse,
     IngestionJobOut,
@@ -36,6 +41,7 @@ from app.schemas.knowledge import (
     RetrievedChunkOut,
     SearchPreviewItem,
     SearchPreviewResponse,
+    UpdateDocContentRequest,
 )
 
 router = APIRouter(prefix="/knowledge", tags=["knowledge"])
@@ -62,7 +68,10 @@ async def list_documents(
     db: Session = Depends(get_db),
 ) -> PaginatedDocumentsResponse:
     """List documents authorized for the current user's organization and role."""
-    query = db.query(Document).filter(Document.organization_id == current_user.organization_id)
+    query = db.query(Document).filter(
+        Document.organization_id == current_user.organization_id,
+        Document.conversation_id.is_(None),
+    )
 
     if status_filter is not None:
         query = query.filter(Document.status == status_filter)
@@ -151,6 +160,185 @@ async def upload_document(
         document=DocumentOut.model_validate(doc),
         job=IngestionJobOut.model_validate(job),
         deduplicated=deduplicated,
+    )
+
+
+@router.post(
+    "/documents/create-doc",
+    response_model=DocumentUploadResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_doc_from_editor(
+    payload: CreateDocRequest,
+    x_admin_api_key: str | None = Header(default=None, alias="X-Admin-API-Key"),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> DocumentUploadResponse:
+    """Create and index a new Markdown document authored in the in-app Docs Editor."""
+    settings = get_settings()
+    key_authorized = bool(
+        settings.admin_api_key
+        and x_admin_api_key
+        and secrets.compare_digest(x_admin_api_key.strip(), settings.admin_api_key.strip())
+    )
+    if current_user.role != UserRole.ADMIN and not key_authorized:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin role or valid Admin API Key is required to create knowledge documents.",
+        )
+
+    slug = "".join(c.lower() if c.isalnum() else "_" for c in payload.title.strip()).strip("_") or "it_guide"
+    filename = f"{slug[:64]}.md"
+    doc, job, deduplicated = ingest_uploaded_document(
+        db=db,
+        organization_id=current_user.organization_id,
+        uploaded_by=current_user.id,
+        title=payload.title.strip(),
+        filename=filename,
+        content_type="text/markdown",
+        raw_bytes=payload.content.encode("utf-8"),
+        access_scope=payload.access_scope,
+        allowed_roles=payload.allowed_roles,
+    )
+    record_audit_event(
+        db,
+        organization_id=current_user.organization_id,
+        actor_id=current_user.id,
+        actor_email=current_user.email,
+        action="document.created_in_editor",
+        resource_type="document",
+        resource_id=doc.id,
+        details={"title": doc.title, "status": doc.status.value},
+    )
+    return DocumentUploadResponse(
+        document=DocumentOut.model_validate(doc),
+        job=IngestionJobOut.model_validate(job),
+        deduplicated=deduplicated,
+    )
+
+
+@router.get("/documents/{document_id}/content", response_model=DocumentContentOut)
+async def get_document_content(
+    document_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> DocumentContentOut:
+    """Return full document text/Markdown for the Reader or Docs Editor."""
+    doc = db.query(Document).filter(Document.id == document_id).first()
+    if doc is None or doc.organization_id != current_user.organization_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    allowed = (
+        doc.uploaded_by == current_user.id
+        if doc.conversation_id is not None
+        else _user_can_access_document(current_user, doc)
+    )
+    if not allowed:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+
+    editable = doc.file_type in {"md", "txt"} and doc.conversation_id is None
+    if doc.file_type in {"md", "txt"}:
+        try:
+            raw = LocalFileStorage().read(doc.storage_key)
+            text = raw.decode("utf-8", errors="replace")
+        except Exception:
+            text = ""
+    else:
+        chunks = (
+            db.query(DocumentChunk)
+            .filter(DocumentChunk.document_id == doc.id)
+            .order_by(DocumentChunk.chunk_index.asc())
+            .all()
+        )
+        text = "\n\n".join(c.content for c in chunks)
+
+    return DocumentContentOut(
+        id=doc.id,
+        title=doc.title,
+        original_filename=doc.original_filename,
+        file_type=doc.file_type,
+        version=doc.version,
+        editable=editable,
+        content=text,
+    )
+
+
+@router.put("/documents/{document_id}/content", response_model=DocumentUploadResponse)
+async def update_doc_in_editor(
+    document_id: str,
+    payload: UpdateDocContentRequest,
+    current_user: User = Depends(require_role(UserRole.ADMIN)),
+    db: Session = Depends(get_db),
+) -> DocumentUploadResponse:
+    """Update a Markdown/text document from the Docs Editor and re-index a new version."""
+    doc = db.query(Document).filter(Document.id == document_id).first()
+    if doc is None or doc.organization_id != current_user.organization_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    if doc.status == DocumentStatus.ARCHIVED:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot edit an archived document")
+    if doc.file_type not in {"md", "txt"}:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only Markdown (.md) and text (.txt) documents can be edited in the Docs Editor.",
+        )
+
+    updated_doc, job = update_document_content(
+        db=db,
+        doc=doc,
+        title=payload.title,
+        content_text=payload.content,
+    )
+    record_audit_event(
+        db,
+        organization_id=current_user.organization_id,
+        actor_id=current_user.id,
+        actor_email=current_user.email,
+        action="document.edited_in_editor",
+        resource_type="document",
+        resource_id=updated_doc.id,
+        details={"title": updated_doc.title, "version": updated_doc.version},
+    )
+    return DocumentUploadResponse(
+        document=DocumentOut.model_validate(updated_doc),
+        job=IngestionJobOut.model_validate(job),
+        deduplicated=False,
+    )
+
+
+@router.get("/documents/{document_id}/download")
+async def download_document(
+    document_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Response:
+    """Download an authorized knowledge document or conversation attachment."""
+    doc = db.query(Document).filter(Document.id == document_id).first()
+    if doc is None or doc.organization_id != current_user.organization_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+
+    allowed = (
+        doc.uploaded_by == current_user.id
+        if doc.conversation_id is not None
+        else _user_can_access_document(current_user, doc)
+    )
+    if not allowed:
+        record_audit_event(
+            db,
+            organization_id=current_user.organization_id,
+            actor_id=current_user.id,
+            actor_email=current_user.email,
+            action="document.download_denied",
+            resource_type="document",
+            resource_id=document_id,
+            outcome="denied",
+        )
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+
+    raw_bytes = LocalFileStorage().read(doc.storage_key)
+    safe_name = doc.original_filename.replace('"', "")
+    return Response(
+        content=raw_bytes,
+        media_type="application/octet-stream",
+        headers={"Content-Disposition": f'attachment; filename="{safe_name}"'},
     )
 
 
@@ -279,6 +467,7 @@ async def search_knowledge_preview(
         .join(Document, DocumentChunk.document_id == Document.id)
         .filter(
             Document.organization_id == current_user.organization_id,
+            Document.conversation_id.is_(None),
             Document.status != DocumentStatus.ARCHIVED,
             Document.status != DocumentStatus.FAILED,
             DocumentChunk.content.ilike(pattern) | Document.title.ilike(pattern),

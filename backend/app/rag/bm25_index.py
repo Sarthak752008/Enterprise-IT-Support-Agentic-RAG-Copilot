@@ -63,6 +63,7 @@ class BM25Retriever:
         organization_id: str,
         user_role: str,
         top_k: int = 10,
+        conversation_id: str | None = None,
     ) -> list[BM25Hit]:
         rows = (
             db.query(DocumentChunk, Document)
@@ -78,6 +79,7 @@ class BM25Retriever:
             (chunk, doc)
             for chunk, doc in rows
             if user_role in (doc.allowed_roles or [])
+            and (doc.conversation_id is None or (conversation_id is not None and doc.conversation_id == conversation_id))
         ]
         if not authorized_rows:
             return []

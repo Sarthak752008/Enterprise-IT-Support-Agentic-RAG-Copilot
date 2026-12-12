@@ -2,11 +2,12 @@
 
 import json
 import queue
+import re
 import threading
 import time
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from fastapi.responses import PlainTextResponse, StreamingResponse
 from langgraph.checkpoint.memory import MemorySaver
 from sqlalchemy.orm import Session
@@ -18,10 +19,13 @@ from app.api.routes.knowledge import get_hybrid_retriever
 from app.auth.dependencies import get_current_user
 from app.database.session import get_db
 from app.models.conversation import ChatMessage, Conversation
+from app.models.document import AccessScope, Document, DocumentStatus
 from app.models.user import User, UserRole
+from app.rag.ingestion import ingest_uploaded_document
 from app.rag.retriever import HybridRetriever
 from app.services.audit_service import record_audit_event
 from app.schemas.auth import MessageResponse
+from app.schemas.knowledge import DocumentOut, DocumentUploadResponse, IngestionJobOut
 from app.schemas.chat import (
     ChatMessageOut,
     ChatMessageRequest,
@@ -70,6 +74,14 @@ def _get_owned_conversation(db: Session, conversation_id: str, user: User) -> Co
     return conv
 
 
+def _redact_sensitive_secrets(text: str) -> str:
+    """Redact accidental passwords, bearer tokens, or API keys before persistence/LLM calls."""
+    redacted = re.sub(r"(?i)(password|passwd|pwd|secret|token|api[_-]?key)\s*[:=]\s*\S+", r"\1=[REDACTED]", text)
+    redacted = re.sub(r"\b(gsk_[A-Za-z0-9]{12,}|sk-[A-Za-z0-9_-]{16,})\b", "[REDACTED_KEY]", redacted)
+    redacted = re.sub(r"(?i)\bBearer\s+[A-Za-z0-9._-]{16,}\b", "Bearer [REDACTED]", redacted)
+    return redacted
+
+
 def _run_copilot_turn(
     *,
     db: Session,
@@ -81,16 +93,17 @@ def _run_copilot_turn(
     tavily: TavilySearchClient,
     progress_cb: Any = None,
 ) -> ChatMessage:
+    safe_question = _redact_sensitive_secrets(question.strip())
     user_msg = ChatMessage(
         conversation_id=conv.id,
         organization_id=user.organization_id,
         user_id=user.id,
         role="user",
-        content=question.strip(),
+        content=safe_question,
     )
     db.add(user_msg)
     if conv.title == "New IT Support Chat":
-        conv.title = question.strip()[:80]
+        conv.title = safe_question[:80]
     db.flush()
 
     t0 = time.perf_counter()
@@ -110,7 +123,7 @@ def _run_copilot_turn(
             "user_role": user.role.value,
             "conversation_id": conv.id,
             "thread_id": thread_id,
-            "original_question": question.strip(),
+            "original_question": safe_question,
             "workflow_trace": [],
             "prompt_tokens": 0,
             "completion_tokens": 0,
@@ -299,6 +312,71 @@ async def export_conversation_markdown(
         headers={
             "Content-Disposition": f'attachment; filename="chat-{conv.id[:8]}.md"'
         },
+    )
+
+
+@router.get("/conversations/{conversation_id}/documents", response_model=list[DocumentOut])
+async def list_conversation_documents(
+    conversation_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[DocumentOut]:
+    """List private files attached to an owned conversation."""
+    conv = _get_owned_conversation(db, conversation_id, current_user)
+    docs = (
+        db.query(Document)
+        .filter(
+            Document.organization_id == current_user.organization_id,
+            Document.conversation_id == conv.id,
+            Document.status != DocumentStatus.ARCHIVED,
+        )
+        .order_by(Document.created_at.desc())
+        .all()
+    )
+    return [DocumentOut.model_validate(d) for d in docs]
+
+
+@router.post(
+    "/conversations/{conversation_id}/documents",
+    response_model=DocumentUploadResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def upload_conversation_document(
+    conversation_id: str,
+    file: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> DocumentUploadResponse:
+    """Attach a private document (.pdf, .docx, .txt, .md) scoped exclusively to this conversation."""
+    conv = _get_owned_conversation(db, conversation_id, current_user)
+    raw_bytes = await file.read()
+    filename = file.filename or "attachment.txt"
+    doc, job, deduplicated = ingest_uploaded_document(
+        db=db,
+        organization_id=current_user.organization_id,
+        uploaded_by=current_user.id,
+        title=filename,
+        filename=filename,
+        content_type=file.content_type,
+        raw_bytes=raw_bytes,
+        access_scope=AccessScope.ROLE_RESTRICTED,
+        allowed_roles=[current_user.role.value],
+        conversation_id=conv.id,
+    )
+    record_audit_event(
+        db,
+        organization_id=current_user.organization_id,
+        actor_id=current_user.id,
+        actor_email=current_user.email,
+        action="conversation.document_attached",
+        resource_type="document",
+        resource_id=doc.id,
+        details={"conversation_id": conv.id, "filename": doc.original_filename},
+    )
+    return DocumentUploadResponse(
+        document=DocumentOut.model_validate(doc),
+        job=IngestionJobOut.model_validate(job),
+        deduplicated=deduplicated,
     )
 
 

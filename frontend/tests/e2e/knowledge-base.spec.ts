@@ -36,9 +36,13 @@ test.describe("Knowledge Base Search & Support Diagnostics", () => {
       page.getByText("Password & MFA Security Policy").first()
     ).toBeVisible({ timeout: 20_000 });
 
-    // Empty search returns to authorized guides list
+    // Empty search returns to authorized guides list & View opens Document Reader
     await searchInput.fill("");
     await expect(page.getByText(/Authorized Guides/i)).toBeVisible();
+    await page.getByRole("button", { name: "View" }).first().click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await expect(page.getByRole("dialog").getByRole("button", { name: "Download" })).toBeVisible();
+    await page.getByRole("button", { name: "Close document viewer" }).click();
 
     // No-result / out-of-distribution gibberish search completes cleanly without errors
     await searchInput.fill("zzzxxyy_nonexistent_9999");

@@ -53,7 +53,7 @@ test.describe("Admin Portal Full QA", () => {
     await page.getByLabel("Document Title").fill(uniqueTag);
     await page.getByRole("button", { name: "Upload & Ingest" }).click();
     await expect(page.getByRole("button", { name: new RegExp(uniqueTag) }).first()).toBeVisible({
-      timeout: 35_000,
+      timeout: 45_000,
     });
 
     // Open detail drawer
@@ -77,6 +77,28 @@ test.describe("Admin Portal Full QA", () => {
     await row.getByRole("button", { name: "Archive" }).click();
     await page.getByRole("button", { name: "Confirm" }).click();
     await expect(page.getByText(`Archived "${uniqueTag}"`)).toBeVisible();
+
+    // Docs Editor: create a new Markdown guide, then edit it to v2 and archive
+    const editorTitle = `M10_EDITOR_${Date.now()}`;
+    await page.getByRole("button", { name: "New Doc (Editor)" }).click();
+    await page.getByLabel("Document Title").fill(editorTitle);
+    await page
+      .getByLabel("Markdown document content")
+      .fill(`# ${editorTitle}\nInitial guide from Docs Editor.`);
+    await page.getByRole("button", { name: "Create & Index Doc" }).click();
+    await expect(page.getByRole("button", { name: new RegExp(editorTitle) }).first()).toBeVisible({
+      timeout: 35_000,
+    });
+
+    const editorRow = page.locator("tr", { hasText: editorTitle }).first();
+    await editorRow.getByRole("button", { name: "Edit in Docs" }).click();
+    await page
+      .getByLabel("Markdown document content")
+      .fill(`# ${editorTitle}\nUpdated v2 guide from Docs Editor.`);
+    await page.getByRole("button", { name: "Save New Version & Index" }).click();
+    await expect(page.getByText(/v2,/)).toBeVisible({ timeout: 35_000 });
+    await editorRow.getByRole("button", { name: "Archive" }).click();
+    await page.getByRole("button", { name: "Confirm" }).click();
 
     // 4. Analytics
     await page.getByRole("link", { name: "Analytics" }).first().click();

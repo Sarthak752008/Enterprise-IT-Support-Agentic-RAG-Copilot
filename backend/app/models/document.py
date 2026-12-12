@@ -59,6 +59,7 @@ class Document(Base):
     uploaded_by: Mapped[str] = mapped_column(
         String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
+    conversation_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     access_scope: Mapped[AccessScope] = mapped_column(
         Enum(AccessScope, values_callable=lambda obj: [e.value for e in obj], name="access_scope"),
         nullable=False,
@@ -118,6 +119,7 @@ class DocumentChunk(Base):
         String(36), ForeignKey("documents.id", ondelete="CASCADE"), nullable=False, index=True
     )
     organization_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    conversation_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     page_number: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     section_title: Mapped[str] = mapped_column(String(255), nullable=False, default="General")
     chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)

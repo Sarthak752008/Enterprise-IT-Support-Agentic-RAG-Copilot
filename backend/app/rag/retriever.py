@@ -80,6 +80,7 @@ class HybridRetriever:
         top_k: int | None = None,
         candidate_pool: int | None = None,
         mode: str = "hybrid",
+        conversation_id: str | None = None,
     ) -> RetrievalResult:
         settings = get_settings()
         final_top_k = top_k or settings.retrieval_top_k
@@ -97,6 +98,7 @@ class HybridRetriever:
                 organization_id=organization_id,
                 user_role=user_role,
                 top_k=pool_size,
+                conversation_id=conversation_id,
             )
             timings["bm25_ms"] = round((time.perf_counter() - t_bm25) * 1000, 2)
 
@@ -110,6 +112,18 @@ class HybridRetriever:
                 user_role=user_role,
                 top_k=pool_size,
             )
+            if dense_hits:
+                from app.models.document import Document
+
+                hit_doc_ids = list({h.document_id for h in dense_hits})
+                allowed_doc_ids = {
+                    row[0]
+                    for row in db.query(Document.id, Document.conversation_id)
+                    .filter(Document.id.in_(hit_doc_ids))
+                    .all()
+                    if row[1] is None or (conversation_id is not None and row[1] == conversation_id)
+                }
+                dense_hits = [h for h in dense_hits if h.document_id in allowed_doc_ids]
             timings["dense_ms"] = round((time.perf_counter() - t_dense) * 1000, 2)
 
         t_rrf = time.perf_counter()
