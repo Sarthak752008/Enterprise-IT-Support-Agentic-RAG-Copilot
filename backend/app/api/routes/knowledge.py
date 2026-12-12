@@ -1,5 +1,6 @@
 """Knowledge Base API routes: upload, list, detail, reprocess, archive, jobs, and search preview."""
 
+from datetime import datetime, timezone
 import json
 import secrets
 
@@ -53,6 +54,15 @@ def _user_can_access_document(user: User, doc: Document) -> bool:
     if user.role == UserRole.ADMIN:
         return True
     if doc.status == DocumentStatus.ARCHIVED:
+        return False
+    doc_dept = getattr(doc, "department", "All") or "All"
+    user_dept = getattr(user, "department", "All") or "All"
+    if (
+        user.role == UserRole.EMPLOYEE
+        and doc_dept != "All"
+        and user_dept != "All"
+        and doc_dept.lower() != user_dept.lower()
+    ):
         return False
     return user.role.value in (doc.allowed_roles or [])
 
@@ -396,6 +406,40 @@ async def reprocess_knowledge_document(
         job=IngestionJobOut.model_validate(job),
         deduplicated=False,
     )
+
+
+@router.post("/documents/{document_id}/mark-reviewed", response_model=DocumentOut)
+async def mark_knowledge_document_reviewed(
+    document_id: str,
+    current_user: User = Depends(require_any_role(UserRole.ADMIN, UserRole.SUPPORT_AGENT)),
+    db: Session = Depends(get_db),
+) -> DocumentOut:
+    """Mark a knowledge document as reviewed and fresh (Knowledge Quality & Freshness)."""
+    doc = (
+        db.query(Document)
+        .filter(
+            Document.id == document_id,
+            Document.organization_id == current_user.organization_id,
+        )
+        .first()
+    )
+    if doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+
+    doc.last_reviewed_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(doc)
+    record_audit_event(
+        db,
+        organization_id=current_user.organization_id,
+        actor_id=current_user.id,
+        actor_email=current_user.email,
+        action="document.marked_reviewed",
+        resource_type="document",
+        resource_id=doc.id,
+        details={"title": doc.title},
+    )
+    return DocumentOut.model_validate(doc)
 
 
 @router.delete("/documents/{document_id}", response_model=DocumentOut)

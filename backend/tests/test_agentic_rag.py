@@ -573,7 +573,10 @@ def test_multimodel_router_fallback_and_screenshot_analysis(
 
     router.groq = FailingProvider()  # type: ignore[assignment]
     router.gemini = BackupProvider()  # type: ignore[assignment]
-    fallback_res = router.complete(system_prompt="s", user_prompt="u")
+    fallback_res = router.complete(
+        system_prompt="s",
+        user_prompt="How do I fix ERR_VPN_401 on laptop?",
+    )
     assert fallback_res.text == "Fallback OK"
     assert fallback_res.model_name == "gemini/gemini-3.5-flash-lite"
 
@@ -609,5 +612,93 @@ def test_multimodel_router_fallback_and_screenshot_analysis(
         assert body["source_used"] == "private_kb"
         assert body["approval_request"] is not None
         assert body["approval_request"]["action_name"] == "reset_vpn_client_profile"
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_enterprise_challenges_and_future_scope_apis(
+    client: TestClient,
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    from app.agents.cache import CachedResponse, ResponseCache
+    from app.agents.llm import classify_query_complexity
+
+    # 1. Complexity-based adaptive routing + TTL ResponseCache
+    assert classify_query_complexity("Hi there") == "simple"
+    assert classify_query_complexity("How do I fix ERR_VPN_401 on laptop?") == "complex"
+
+    cache = ResponseCache(ttl_seconds=60)
+    cache.set(
+        "org-1",
+        "What is VPN policy?",
+        "v1",
+        CachedResponse(
+            content="Use AcmeVPN.",
+            source_used="private_kb",
+            citations=[],
+            verification_status="verified",
+            verification_reasons=[],
+            issue_category="Network & VPN",
+            suggested_priority="P3",
+            model_name="mock",
+            expires_at=0.0,
+        ),
+    )
+    assert cache.get("org-1", "  what is vpn policy? ", "v1") is not None
+    assert cache.get("org-1", "what is vpn policy?", "v2") is None  # KB update invalidates
+    assert cache.stats()["hits"] == 1
+
+    # 2. Knowledge Freshness (mark-reviewed), ITSM Connectors, Proactive Insights & RAG Benchmark
+    from app.models.document import Document
+
+    retriever, _ = _setup_data(db_session, tmp_path)
+    app.dependency_overrides[get_hybrid_retriever] = lambda: retriever
+
+    try:
+        admin_headers = _login(client, "admin@m5.com")
+        emp_headers = _login(client, "emp1@m5.com")
+        doc_row = db_session.query(Document).first()
+        assert doc_row is not None
+
+        rev = client.post(
+            f"/api/v1/knowledge/documents/{doc_row.id}/mark-reviewed",
+            headers=admin_headers,
+        )
+        assert rev.status_code == 200
+        assert rev.json()["last_reviewed_at"] is not None
+
+        itsm_list = client.get("/api/v1/observability/itsm", headers=admin_headers)
+        assert itsm_list.status_code == 200
+        assert {i["provider"] for i in itsm_list.json()} == {"servicenow", "jira", "microsoft_365"}
+
+        itsm_upd = client.put(
+            "/api/v1/observability/itsm/servicenow",
+            headers=admin_headers,
+            json={"enabled": True, "webhook_url": "", "project_or_queue": "IT-INCIDENTS"},
+        )
+        assert itsm_upd.status_code == 200
+        assert itsm_upd.json()["enabled"] is True
+
+        itsm_test = client.post(
+            "/api/v1/observability/itsm/servicenow/test",
+            headers=admin_headers,
+        )
+        assert itsm_test.status_code == 200
+        assert itsm_test.json()["last_sync_status"] == "simulated_ok"
+        assert itsm_test.json()["synced_count"] == 1
+
+        insights = client.get("/api/v1/observability/proactive-insights", headers=admin_headers)
+        assert insights.status_code == 200
+        assert "incident_alerts" in insights.json()
+        assert "cache_stats" in insights.json()
+
+        bench_forbidden = client.post("/api/v1/observability/benchmark", headers=emp_headers)
+        assert bench_forbidden.status_code == 403
+
+        bench = client.post("/api/v1/observability/benchmark", headers=admin_headers)
+        assert bench.status_code == 200
+        assert bench.json()["queries_evaluated"] == 4
+        assert bench.json()["recall_at_5"] >= 0.0
     finally:
         app.dependency_overrides.clear()

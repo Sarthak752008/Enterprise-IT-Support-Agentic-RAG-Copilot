@@ -66,6 +66,7 @@ class Document(Base):
         default=AccessScope.ORGANIZATION,
     )
     allowed_roles: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    department: Mapped[str] = mapped_column(String(64), nullable=False, default="All")
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     status: Mapped[DocumentStatus] = mapped_column(
         Enum(DocumentStatus, values_callable=lambda obj: [e.value for e in obj], name="document_status"),
@@ -78,6 +79,7 @@ class Document(Base):
     chunk_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
     indexed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
     )

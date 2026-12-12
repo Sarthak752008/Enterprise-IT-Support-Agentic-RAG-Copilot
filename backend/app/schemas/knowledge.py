@@ -21,6 +21,7 @@ class DocumentOut(BaseModel):
     uploaded_by: str | None
     access_scope: AccessScope
     allowed_roles: list[str]
+    department: str = "All"
     version: int
     status: DocumentStatus
     error_message: str | None
@@ -28,6 +29,7 @@ class DocumentOut(BaseModel):
     chunk_count: int
     created_at: datetime
     indexed_at: datetime | None
+    last_reviewed_at: datetime | None = None
     updated_at: datetime
 
 

@@ -39,6 +39,7 @@ class User(Base):
         nullable=False,
         default=UserRole.EMPLOYEE,
     )
+    department: Mapped[str] = mapped_column(String(64), nullable=False, default="All")
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(

@@ -13,6 +13,7 @@ from fastapi.responses import PlainTextResponse, StreamingResponse
 from langgraph.checkpoint.memory import MemorySaver
 from sqlalchemy.orm import Session
 
+from app.agents.cache import CachedResponse, shared_response_cache
 from app.agents.graph import build_copilot_graph
 from app.agents.llm import (
     LLMProvider,
@@ -168,6 +169,55 @@ def _run_copilot_turn(
         return assistant_msg
 
     t0 = time.perf_counter()
+    has_private_docs = (
+        db.query(Document.id)
+        .filter(
+            Document.organization_id == user.organization_id,
+            Document.conversation_id == conv.id,
+        )
+        .first()
+        is not None
+    )
+    kb_count = (
+        db.query(Document.id)
+        .filter(
+            Document.organization_id == user.organization_id,
+            Document.conversation_id.is_(None),
+            Document.status == DocumentStatus.INDEXED,
+        )
+        .count()
+    )
+    kb_fingerprint = f"v{kb_count}"
+    if (
+        llm.is_configured
+        and user.role == UserRole.EMPLOYEE
+        and not has_private_docs
+    ):
+        cached = shared_response_cache.get(user.organization_id, safe_question, kb_fingerprint)
+        if cached is not None:
+            if progress_cb:
+                progress_cb("cache_hit", "Served verified answer from response cache...")
+            cached_msg = ChatMessage(
+                conversation_id=conv.id,
+                organization_id=user.organization_id,
+                user_id=user.id,
+                role="assistant",
+                content=cached.content,
+                source_used=cached.source_used,
+                citations=list(cached.citations),
+                verification_status=cached.verification_status,
+                verification_reasons=list(cached.verification_reasons),
+                issue_category=cached.issue_category,
+                suggested_priority=cached.suggested_priority,
+                needs_clarification=False,
+                model_name=f"cache ({cached.model_name})",
+                latency_ms=max(1, int((time.perf_counter() - t0) * 1000)),
+            )
+            db.add(cached_msg)
+            db.commit()
+            db.refresh(cached_msg)
+            return cached_msg
+
     graph = build_copilot_graph(
         db=db,
         retriever=retriever,
@@ -248,6 +298,31 @@ def _run_copilot_turn(
     db.add(assistant_msg)
     db.commit()
     db.refresh(assistant_msg)
+
+    if (
+        llm.is_configured
+        and not has_private_docs
+        and approval_id is None
+        and not assistant_msg.ticket_draft
+        and source_used in {"private_kb", "direct_response"}
+        and assistant_msg.verification_status == "verified"
+    ):
+        shared_response_cache.set(
+            user.organization_id,
+            safe_question,
+            kb_fingerprint,
+            CachedResponse(
+                content=answer_text,
+                source_used=str(source_used),
+                citations=list(assistant_msg.citations or []),
+                verification_status="verified",
+                verification_reasons=list(assistant_msg.verification_reasons or []),
+                issue_category=assistant_msg.issue_category,
+                suggested_priority=assistant_msg.suggested_priority,
+                model_name=str(assistant_msg.model_name or llm.model_name),
+                expires_at=0.0,
+            ),
+        )
     return assistant_msg
 
 

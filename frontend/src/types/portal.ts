@@ -72,6 +72,7 @@ export interface KnowledgeDocument {
   uploaded_by: string | null;
   access_scope: AccessScope;
   allowed_roles: string[];
+  department?: string;
   version: number;
   status: DocumentStatus;
   error_message: string | null;
@@ -79,6 +80,7 @@ export interface KnowledgeDocument {
   chunk_count: number;
   created_at: string;
   indexed_at: string | null;
+  last_reviewed_at?: string | null;
   updated_at: string;
 }
 
@@ -415,4 +417,52 @@ export interface PaginatedAuditLogsResponse {
   total: number;
   limit: number;
   offset: number;
+}
+
+export interface ITSMIntegration {
+  id: string;
+  provider: "servicenow" | "jira" | "microsoft_365";
+  enabled: boolean;
+  webhook_url: string;
+  project_or_queue: string;
+  last_sync_status: string;
+  last_sync_detail: string | null;
+  synced_count: number;
+  last_synced_at: string | null;
+}
+
+export interface ProactiveInsights {
+  incident_alerts: Array<{
+    severity: string;
+    category: string;
+    title: string;
+    recommendation: string;
+  }>;
+  stale_documents: Array<{
+    id: string;
+    title: string;
+    last_reviewed_at: string;
+  }>;
+  cache_stats: {
+    entries: number;
+    hits: number;
+    misses: number;
+    hit_rate_pct: number;
+  };
+  self_service_resolution_rate_pct: number;
+}
+
+export interface BenchmarkResult {
+  queries_evaluated: number;
+  recall_at_5: number;
+  avg_retrieval_ms: number;
+  faithfulness_rate_pct: number;
+  cache_hit_rate_pct: number;
+  estimated_cost_savings_pct: number;
+  details: Array<{
+    query: string;
+    hits: number;
+    matched: boolean;
+    latency_ms: number;
+  }>;
 }

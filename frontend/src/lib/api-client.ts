@@ -2,6 +2,7 @@ import type {
   ActionApproval,
   AuthConfig,
   AuthTokenResponse,
+  BenchmarkResult,
   ChatMessage,
   ChatStatus,
   Conversation,
@@ -9,6 +10,7 @@ import type {
   DocumentUploadResponse,
   DraftConfirmResponse,
   HealthStatus,
+  ITSMIntegration,
   KnowledgeDocument,
   ModelPreference,
   ObservabilityMetrics,
@@ -16,6 +18,7 @@ import type {
   PaginatedDocumentsResponse,
   PaginatedTicketsResponse,
   PaginatedUsersResponse,
+  ProactiveInsights,
   RetrievalDiagnosticsResponse,
   RetrievalResponse,
   RolePortalSummary,
@@ -727,5 +730,47 @@ export const apiClient = {
     return apiRequest<PaginatedAuditLogsResponse>(
       `/api/v1/observability/audit-logs${q ? `?${q}` : ""}`
     );
+  },
+
+  markDocumentReviewed(documentId: string): Promise<KnowledgeDocument> {
+    return apiRequest<KnowledgeDocument>(
+      `/api/v1/knowledge/documents/${documentId}/mark-reviewed`,
+      { method: "POST" }
+    );
+  },
+
+  listItsmIntegrations(): Promise<ITSMIntegration[]> {
+    return apiRequest<ITSMIntegration[]>("/api/v1/observability/itsm");
+  },
+
+  updateItsmIntegration(
+    provider: "servicenow" | "jira" | "microsoft_365",
+    payload: { enabled: boolean; webhook_url: string; project_or_queue: string }
+  ): Promise<ITSMIntegration> {
+    return apiRequest<ITSMIntegration>(`/api/v1/observability/itsm/${provider}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  testItsmIntegration(
+    provider: "servicenow" | "jira" | "microsoft_365"
+  ): Promise<ITSMIntegration> {
+    return apiRequest<ITSMIntegration>(
+      `/api/v1/observability/itsm/${provider}/test`,
+      { method: "POST" }
+    );
+  },
+
+  getProactiveInsights(): Promise<ProactiveInsights> {
+    return apiRequest<ProactiveInsights>(
+      "/api/v1/observability/proactive-insights"
+    );
+  },
+
+  runRagBenchmark(): Promise<BenchmarkResult> {
+    return apiRequest<BenchmarkResult>("/api/v1/observability/benchmark", {
+      method: "POST",
+    });
   },
 };

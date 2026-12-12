@@ -102,11 +102,16 @@ test.describe("Admin Portal Full QA", () => {
     await editorRow.getByRole("button", { name: "Archive" }).click();
     await page.getByRole("button", { name: "Confirm" }).click();
 
-    // 4. Analytics
+    // 4. Analytics, Proactive Insights & RAG Benchmark
     await page.getByRole("link", { name: "Analytics" }).first().click();
     await page.waitForURL("**/admin/analytics");
     await expect(page.getByText("AI Responses")).toBeVisible();
     await expect(page.getByText("Source Route Distribution")).toBeVisible();
+    await expect(
+      page.getByText("Proactive Issue Detection & Knowledge Freshness")
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Run RAG Benchmark" }).click();
+    await expect(page.getByText(/Recall@5:/)).toBeVisible({ timeout: 25_000 });
 
     // 5. Audit Logs
     await page.getByRole("link", { name: "Audit Logs" }).first().click();
@@ -119,12 +124,15 @@ test.describe("Admin Portal Full QA", () => {
       page.locator("table").getByText("document.archived").first()
     ).toBeVisible();
 
-    // 6. Settings (SLA Policy Editor)
+    // 6. Settings (SLA Policy Editor & Enterprise ITSM / M365 Connectors)
     await page.getByRole("link", { name: "Settings" }).first().click();
     await page.waitForURL("**/admin/settings");
     await expect(page.getByText("P1", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Save" }).first().click();
     await expect(page.getByText(/Saved P1 SLA policy/i)).toBeVisible();
+    await expect(page.getByText("ServiceNow ITSM")).toBeVisible();
+    await page.getByRole("button", { name: "Test Sync" }).first().click();
+    await expect(page.getByText(/simulated_ok/i).first()).toBeVisible();
 
     assertCleanAudit(audit);
   });

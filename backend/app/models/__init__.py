@@ -11,6 +11,7 @@ from app.models.document import (
     IngestionJob,
     JobStatus,
 )
+from app.models.itsm import ITSMIntegration
 from app.models.organization import Organization
 from app.models.refresh_session import RefreshSession
 from app.models.ticket import (

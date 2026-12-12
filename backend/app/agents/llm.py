@@ -373,6 +373,31 @@ class OllamaLLMProvider(LLMProvider):
         return LLMResult(text=text, model_name=f"ollama/{self._vision_model}")
 
 
+def classify_query_complexity(text: str) -> str:
+    """Classify query as 'simple' (short/greeting/FAQ) or 'complex' (multi-step/policy/code)."""
+    q = text.strip().lower()
+    words = q.split()
+    complex_markers = (
+        "err_",
+        "error",
+        "policy",
+        "outage",
+        "compare",
+        "troubleshoot",
+        "configure",
+        "vpn",
+        "mfa",
+        "sso",
+        "certificate",
+        "reimbursement",
+        "diagnose",
+        "screenshot",
+    )
+    if len(words) <= 6 and not any(m in q for m in complex_markers):
+        return "simple"
+    return "complex"
+
+
 class MultiModelLLMProvider(LLMProvider):
     """Multi-model router across Groq (fast cloud), Gemini (multimodal), and Ollama (local)."""
 
@@ -383,10 +408,13 @@ class MultiModelLLMProvider(LLMProvider):
         self.ollama = OllamaLLMProvider()
         self.routing_mode = (routing_mode or settings.llm_routing_mode or "auto").lower()
 
-    def _ordered_providers(self) -> list[LLMProvider]:
+    def _ordered_providers(self, complexity: str = "complex") -> list[LLMProvider]:
         if self.routing_mode == "gemini":
             return [self.gemini, self.groq, self.ollama]
         if self.routing_mode == "ollama":
+            return [self.ollama, self.groq, self.gemini]
+        # Adaptive routing: simple queries prefer local Ollama when online; complex prefer cloud
+        if complexity == "simple":
             return [self.ollama, self.groq, self.gemini]
         return [self.groq, self.gemini, self.ollama]
 
@@ -396,7 +424,7 @@ class MultiModelLLMProvider(LLMProvider):
 
     @property
     def model_name(self) -> str:
-        for provider in self._ordered_providers():
+        for provider in self._ordered_providers("complex"):
             if provider.is_configured:
                 return provider.model_name
         return self.groq.model_name
@@ -409,8 +437,9 @@ class MultiModelLLMProvider(LLMProvider):
         temperature: float = 0.1,
         json_mode: bool = False,
     ) -> LLMResult:
+        complexity = classify_query_complexity(user_prompt)
         last_error: Exception | None = None
-        for provider in self._ordered_providers():
+        for provider in self._ordered_providers(complexity):
             if not provider.is_configured:
                 continue
             try:
