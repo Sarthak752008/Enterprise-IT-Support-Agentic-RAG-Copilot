@@ -4,27 +4,156 @@ An enterprise-grade **AI IT Service Management (ITSM)** platform powered by a **
 
 ---
 
-## Key Capabilities
+## System Architecture
 
-### 1. Private-Knowledge-First Agentic RAG (LangGraph)
-- **Intent & Scope Routing (`route_intent`)**: Separates greetings/general chat, internal IT support queries, eligible public/current outage queries, ticket-status lookups, and out-of-scope requests.
-- **Hybrid Retrieval (`retrieve_private_kb`)**: Combines exact keyword matching (**BM25**) with semantic similarity (**`sentence-transformers/all-MiniLM-L6-v2`** on **ChromaDB** or **Pinecone**), merged via **Reciprocal Rank Fusion (RRF)** and optionally reranked with **`cross-encoder/ms-marco-MiniLM-L-6-v2`**.
-- **Evidence Grading & Bounded Retry (`grade_kb_evidence`, `rewrite_query`)**: Grades evidence as `GOOD`, `WEAK`, or `INSUFFICIENT`; rewrites weak queries up to **2 retries** without infinite loops.
-- **Sanitized Public Web Fallback (`decide_external_search`, `search_public_web`)**: Invokes **Tavily** only for eligible public/current vendor or outage questions after stripping emails, IPs, internal hostnames, and tokens. Company-specific policies never leak to external search.
-- **Answer Verification & Citations (`generate_grounded_answer`, `verify_answer`)**: Generates formatted, cited responses (`Company IT Guides` or `External Web Search`) and verifies material claims against retrieved sources.
-- **Collapsible Agent Trace**: Live SSE streaming progress and node-by-node LangGraph execution telemetry (`Router → KB Retrieval → Evidence Grading → Query Rewrite / Tavily Search → Answer Generation → Final Response`).
+```mermaid
+flowchart TB
+    subgraph Client["Frontend Portals (Next.js 15 + TypeScript + Tailwind)"]
+        EP["Employee Portal<br/>AI Support, KB Search, My Tickets"]
+        SP["IT Support Portal<br/>Work Queue, Triage, SLA, Diagnostics"]
+        AP["Admin Portal<br/>KB Management, Users, Analytics, Audit, SLA"]
+    end
 
-### 2. Three Role-Based Portals (RBAC & Multi-Tenant Isolation)
-| Portal | Role | Capabilities |
-| :--- | :--- | :--- |
-| **Employee Portal** (`/employee`) | `employee` | AI Support chat with streaming, citations, Markdown export, chat search, bulk/single delete, Ingest modal (with Admin API Key), Knowledge Base search, and My Tickets (confirm/reject AI ticket drafts, reply, reopen). |
-| **IT Support Portal** (`/support`) | `support_agent` | Organization-scoped Work Queue, Assigned Tickets, Claim/Assign/Status transitions, Public replies & Internal notes, SLA status (`ON_TRACK` / `AT_RISK` / `BREACHED`), and Retrieval Diagnostics. |
-| **Admin Portal** (`/admin`) | `admin` | Full ticket oversight, Knowledge Base document upload/reprocess/archive (`.pdf`, `.docx`, `.txt`, `.md`), User & Role management, Analytics, Audit Logs, and P1–P4 SLA Policy settings. |
+    subgraph API["Backend API Gateway (FastAPI + Python)"]
+        AUTH["JWT Auth, Argon2, CSRF & RBAC Middleware"]
+        RAG_API["Chat & SSE Streaming API (/api/v1/chat)"]
+        KB_API["Knowledge Ingestion API (/api/v1/knowledge)"]
+        ITSM_API["Ticketing & SLA API (/api/v1/tickets)"]
+    end
 
-### 3. ITSM Ticketing & SLA Engine
-- **Human-Confirmed Ticket Creation**: Weak/unsupported IT issues generate an editable **Ticket Draft**; tickets are created only after explicit employee confirmation (`POST /api/v1/tickets/confirm-draft`) with idempotency protection.
-- **Controlled State Machine**: `OPEN → ASSIGNED → IN_PROGRESS → WAITING_FOR_USER → RESOLVED → CLOSED` with full `TicketEvent` audit trails.
-- **Business-Hours SLA Calculation**: Configurable P1–P4 first-response and resolution targets, timezone/weekend handling, and breach escalation checks (`python -m app.cli check-sla-breaches`).
+    subgraph AI["AI Agent & Retrieval Engine"]
+        LG["LangGraph 13-Node Orchestrator"]
+        HYB["Hybrid Retriever: BM25 + Dense + RRF + CrossEncoder"]
+        LLM["Groq-Compatible LLM Provider"]
+        WEB["Tavily Public Web Search (Sanitized)"]
+    end
+
+    subgraph Storage["Persistence & Indexes"]
+        DB["SQLite (Dev) / PostgreSQL (Prod)"]
+        VDB["ChromaDB (Local) / Pinecone (Hosted)"]
+        FS["Local / Object Document Storage"]
+    end
+
+    EP & SP & AP --> AUTH
+    AUTH --> RAG_API & KB_API & ITSM_API
+    RAG_API --> LG
+    LG --> HYB
+    LG --> LLM
+    LG --> WEB
+    HYB --> VDB
+    KB_API --> FS
+    KB_API --> VDB
+    ITSM_API --> DB
+    RAG_API --> DB
+```
+
+---
+
+## Agentic RAG Workflow (Query to Verified Answer)
+
+```mermaid
+flowchart TD
+    Q["Employee Asks IT Question"] --> AUTH["FastAPI Auth + Tenant Validation"]
+    AUTH --> R{"LangGraph Router:<br/>Intent & Scope"}
+
+    R -->|"Greeting / General"| DR["Direct LLM Response"]
+    R -->|"Out of Scope"| OOS["Polite Scope Boundary Reply"]
+    R -->|"IT Support Query"| KB["Hybrid Private KB Retrieval<br/>(BM25 + Dense + RRF + CrossEncoder)"]
+
+    KB --> G{"KB Evidence Grader"}
+    G -->|"GOOD"| GEN["Generate Grounded Answer<br/>from Private KB"]
+    G -->|"WEAK (retries < 2)"| RW["Rewrite Query & Retry KB"]
+    RW --> KB
+
+    G -->|"INSUFFICIENT"| WCHK{"Eligible for Public<br/>Web Search?"}
+    WCHK -->|"Yes: Public/Current Outage<br/>(Sanitized Query)"| TAV["Tavily Web Search"]
+    WCHK -->|"No: Company-Specific Policy"| DRAFT["Prepare Editable Ticket Draft<br/>+ Ask Clarification"]
+
+    TAV --> WG{"Web Evidence Grader"}
+    WG -->|"GOOD"| WGEN["Generate Answer from<br/>External Web Sources"]
+    WG -->|"WEAK / Disabled"| DRAFT
+
+    GEN & WGEN --> VER["Faithfulness & Citation Verification"]
+    VER --> ANS["Final Cited Answer + Agent Trace"]
+    DRAFT --> CONF{"Employee Confirms<br/>Ticket Draft?"}
+    CONF -->|"Confirm (Idempotent)"| TKT["Create Real IT Ticket + SLA Policy"]
+    CONF -->|"Reject"| REJ["Return to Chat"]
+```
+
+---
+
+## Document Ingestion Pipeline
+
+```mermaid
+flowchart LR
+    UP["Admin / Key-Authorized Upload<br/>(.pdf, .docx, .txt, .md)"] --> VAL["File, MIME & Size Validation<br/>+ SHA-256 Deduplication"]
+    VAL --> PARSE["Text Extraction<br/>(Preserve PDF Pages & Headings)"]
+    PARSE --> CHUNK["Section-Aware + Recursive<br/>Chunking with ACL Metadata"]
+    CHUNK --> EMB["all-MiniLM-L6-v2<br/>Normalized Embeddings"]
+    EMB --> VEC["Vector Index<br/>(ChromaDB / Pinecone)"]
+    CHUNK --> BM25["BM25 Keyword Index"]
+    VEC & BM25 --> READY["Document Status: INDEXED"]
+```
+
+---
+
+## Ticket Lifecycle & SLA State Machine
+
+```mermaid
+flowchart LR
+    OPEN["OPEN"] --> ASSIGNED["ASSIGNED"]
+    ASSIGNED --> IN_PROG["IN_PROGRESS"]
+    IN_PROG --> WAIT["WAITING_FOR_USER"]
+    WAIT --> IN_PROG
+    IN_PROG --> RES["RESOLVED"]
+    RES -->|"Employee Confirms"| CLOSED["CLOSED"]
+    RES -->|"Reopen Request"| IN_PROG
+```
+
+---
+
+## Features & Functionality
+
+### 1. Private-Knowledge-First Agentic RAG
+- **13-Node LangGraph Orchestrator**: Typed state, persistent checkpointing, bounded retries (max 2 rewrites), and safe degraded mode when `GROQ_API_KEY` is unconfigured.
+- **Hybrid Search + Reranking**: Combines exact keyword search (`rank-bm25`) with semantic dense search (`sentence-transformers/all-MiniLM-L6-v2`) via **Reciprocal Rank Fusion (RRF)** and optional **CrossEncoder** reranking (`cross-encoder/ms-marco-MiniLM-L-6-v2`).
+- **Sanitized Tavily Web Fallback**: Strips emails, IPs, internal hostnames, and tokens before querying public web sources, and never sends private company queries to external search.
+- **Interactive Citations & Verification**: Clickable source chips expand section/page/version details; answers are verified against retrieved context.
+- **Live Agent Trace Panel**: Collapsible panel streaming real-time LangGraph node execution, retrieval route, verification status, citations, and latency.
+
+### 2. Multi-Role Portals & Governance
+- **Employee Portal (`/employee`)**:
+  - AI Support chat with SSE streaming, formatted Markdown, clickable citations, Copy button, and Helpful/Not helpful feedback.
+  - **Ingest Company Document** modal (`.pdf`, `.docx`, `.txt`, `.md`) supporting `admin` session or `X-Admin-API-Key`.
+  - Chat history search/filter, conversation rename (`PATCH`), Markdown transcript export (`GET .../export`), single chat delete, and bulk **Delete All Chats**.
+  - Authorized Knowledge Base search and My Tickets tracking with AI draft confirmation/rejection.
+- **IT Support Portal (`/support`)**:
+  - Organization-scoped Work Queue & Assigned Tickets with priority/status/SLA filtering.
+  - Claim, assign, post public replies or internal notes, transition ticket status, and view SLA countdowns (`ON_TRACK`, `AT_RISK`, `BREACHED`).
+  - Retrieval Diagnostics view inspecting BM25 candidates, Dense candidates, RRF order, CrossEncoder scores, and timings.
+- **Admin Portal (`/admin`)**:
+  - Knowledge Base document upload, reprocess, version tracking, and archive management.
+  - User & RBAC role management (`employee`, `support_agent`, `admin`), live operational Analytics, immutable Audit Logs, and P1–P4 SLA policy configuration.
+
+---
+
+## Real-World Use Cases
+
+1. **Instant Employee Self-Service**: Employees resolve VPN errors (`ERR_VPN_401`), Wi-Fi certificate issues, MFA resets, and software install requests in seconds with cited internal SOPs.
+2. **Live External Outage Triage**: When employees ask about current third-party service outages (e.g., Microsoft Teams / M365), the agent detects public-web eligibility and retrieves verified external status links.
+3. **Zero-Hallucination Ticket Escalation**: When internal guides lack an answer, the copilot abstains honestly and prepares a structured, editable ticket draft for one-click employee confirmation.
+4. **Governed IT Operations & SLA Compliance**: Support teams manage prioritized queues (P1–P4) with strict tenant isolation, internal-only notes, business-hour SLA tracking, and full audit trails.
+
+---
+
+## Future Scope
+
+- **ChatOps Integrations**: Native Slack and Microsoft Teams bots connected to `/api/v1/chat` and `/api/v1/tickets`.
+- **Enterprise ITSM Connectors**: Two-way synchronization with Jira Service Management and ServiceNow.
+- **OCR for Scanned PDFs**: Optional Tesseract / Vision-LLM OCR stage in the ingestion pipeline for image-only documents.
+- **Enterprise SSO (SAML 2.0 / OIDC)**: Okta / Azure AD integration for automated user provisioning and group-to-ACL mapping.
+- **Multimodal Diagnostics**: Screenshot upload in AI Support to automatically extract error dialogs and OS logs.
+- **Automated Continuous Evaluation**: Scheduled RAGAS / LLM-as-a-Judge faithfulness and relevancy regression runs in CI.
 
 ---
 
@@ -91,11 +220,11 @@ python -m venv .venv
 .\.venv\Scripts\pip.exe install -r requirements.txt
 copy ..\.env.example .env
 ```
-Edit `backend\.env` if you want live Groq LLM answers or Tavily web search:
+Edit `backend\.env` to enable optional cloud providers:
 - `GROQ_API_KEY=...` (if omitted, chat runs safely in degraded mode without fabricating AI answers)
-- `LLM_MODEL=llama-3.3-70b-versatile` (or any model enabled on your Groq account, e.g. `openai/gpt-oss-20b`)
+- `LLM_MODEL=llama-3.3-70b-versatile` (or any model active on your Groq account, e.g. `openai/gpt-oss-20b`)
 - `TAVILY_API_KEY=...` (optional, enables public web search fallback)
-- `ADMIN_API_KEY=...` (optional, allows document ingestion from the in-chat modal via `X-Admin-API-Key`)
+- `ADMIN_API_KEY=...` (optional, enables document ingestion from the in-chat modal via `X-Admin-API-Key`)
 
 Apply migrations, seed users & IT guides, and build the vector index:
 ```powershell
@@ -105,7 +234,6 @@ Apply migrations, seed users & IT guides, and build the vector index:
 .\.venv\Scripts\python.exe -m app.cli reindex-kb
 cd ..
 ```
-*(Note: `seed-demo` prints generated one-time passwords for the employee, support agent, and admin accounts directly to your terminal.)*
 
 ### 2. Frontend Setup
 ```powershell
@@ -115,7 +243,7 @@ cd ..
 ```
 
 ### 3. Run Both Servers
-- **Windows One-Click**: Run `.\start.bat` to apply migrations, start FastAPI (`http://127.0.0.1:8000`) + Next.js (`http://localhost:3000`), and open `/login`. Run `.\close.bat` to stop both servers.
+- **Windows One-Click**: Run `.\start.bat` to apply migrations, launch FastAPI (`http://127.0.0.1:8000`) + Next.js (`http://localhost:3000`), and open `/login`. Run `.\close.bat` to stop both servers.
 - **Manual**:
   - Backend: `cd backend && .\.venv\Scripts\uvicorn.exe app.main:app --reload --port 8000`
   - Frontend: `cd frontend && npm run dev -- --port 3000`
