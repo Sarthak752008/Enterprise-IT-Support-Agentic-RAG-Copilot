@@ -169,6 +169,28 @@ export const apiClient = {
     return data;
   },
 
+  listDevAccounts(): Promise<
+    Array<{ email: string; full_name: string; role: string }>
+  > {
+    return apiRequest<
+      Array<{ email: string; full_name: string; role: string }>
+    >("/api/v1/auth/dev-accounts", {}, false);
+  },
+
+  revealDevPassword(
+    email: string,
+    pin: string
+  ): Promise<{ email: string; password: string }> {
+    return apiRequest<{ email: string; password: string }>(
+      "/api/v1/auth/dev-accounts/reveal",
+      {
+        method: "POST",
+        body: JSON.stringify({ email, pin }),
+      },
+      false
+    );
+  },
+
   async register(
     full_name: string,
     email: string,

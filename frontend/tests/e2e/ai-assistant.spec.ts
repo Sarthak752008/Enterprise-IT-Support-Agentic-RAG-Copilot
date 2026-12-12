@@ -64,7 +64,15 @@ test.describe("AI Support Assistant & Conversations", () => {
     await expect(page.getByText("Evidence Grading")).toBeVisible();
     await page.getByRole("button", { name: "Close Agent Trace" }).click();
 
-    // 5. Attach a private file to the conversation, filter chat history, and verify Export (.md)
+    // 5. Secret redaction guard prevents leaking passwords in chat
+    await composer.fill("my password is 1234");
+    await page.getByRole("button", { name: "Send" }).click();
+    await expect(page.getByText("my password is [REDACTED]").first()).toBeVisible({
+      timeout: 15_000,
+    });
+    await expect(page.getByText(/Please never share credentials/i).first()).toBeVisible();
+
+    // 6. Attach a private file to the conversation, filter chat history, and verify Export (.md)
     await page.getByLabel("Attach private file to chat").setInputFiles({
       name: "local-diag.txt",
       mimeType: "text/plain",

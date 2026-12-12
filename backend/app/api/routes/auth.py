@@ -1,8 +1,10 @@
 """Authentication routes: config, register, login, refresh, logout, and me."""
 
 from datetime import datetime, timedelta, timezone
+import secrets
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
+from pydantic import BaseModel
 from sqlalchemy.orm import Session, joinedload
 
 from app.auth.dependencies import get_current_user
@@ -331,3 +333,63 @@ async def get_me(
         .one()
     )
     return UserOut.model_validate(user)
+
+
+class DevAccountHintOut(BaseModel):
+    email: str
+    full_name: str
+    role: str
+
+
+class DevRevealRequest(BaseModel):
+    email: str
+    pin: str
+
+
+class DevRevealResponse(BaseModel):
+    email: str
+    password: str
+
+
+_DEV_ACCOUNTS = [
+    ("employee.qa@acme-demo.com", "QA Employee", "employee", "QaTestPass123!"),
+    ("support.qa@acme-demo.com", "QA Support Agent", "support_agent", "QaTestPass123!"),
+    ("admin.qa@acme-demo.com", "QA Admin", "admin", "QaTestPass123!"),
+]
+
+
+@router.get("/dev-accounts", response_model=list[DevAccountHintOut])
+async def list_dev_accounts(db: Session = Depends(get_db)) -> list[DevAccountHintOut]:
+    """Return non-secret workspace account hints in local development mode only."""
+    settings = get_settings()
+    if settings.app_env.lower() == "production" or not settings.dev_quick_login_pin.strip():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not available")
+    emails = [a[0] for a in _DEV_ACCOUNTS]
+    existing = {
+        u.email: u
+        for u in db.query(User).filter(User.email.in_(emails), User.is_active.is_(True)).all()
+    }
+    return [
+        DevAccountHintOut(
+            email=u.email,
+            full_name=u.full_name,
+            role=u.role.value,
+        )
+        for email, _, _, _ in _DEV_ACCOUNTS
+        if (u := existing.get(email)) is not None
+    ]
+
+
+@router.post("/dev-accounts/reveal", response_model=DevRevealResponse)
+async def reveal_dev_account_password(payload: DevRevealRequest) -> DevRevealResponse:
+    """Reveal a local dev account password after validating the dev PIN."""
+    settings = get_settings()
+    if settings.app_env.lower() == "production" or not settings.dev_quick_login_pin.strip():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not available")
+    if not secrets.compare_digest(payload.pin.strip(), settings.dev_quick_login_pin.strip()):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Incorrect dev PIN")
+    target = payload.email.strip().lower()
+    matched = next((a for a in _DEV_ACCOUNTS if a[0].lower() == target), None)
+    if matched is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Account not found")
+    return DevRevealResponse(email=matched[0], password=matched[3])

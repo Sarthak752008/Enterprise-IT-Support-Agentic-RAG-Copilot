@@ -66,6 +66,16 @@ const VERIFICATION_LABELS: Record<string, string> = {
   not_applicable: "General Reply",
 };
 
+function redactSensitivePreview(text: string): string {
+  let out = text.replace(
+    /\b(password|passwd|pwd|passcode|pin|otp|mfa\s*code|secret|token|api[\s_-]*key)\b(\s+(?:is|was|:|=)\s+|\s*[:=]\s*)(\S+)/gi,
+    "$1$2[REDACTED]"
+  );
+  out = out.replace(/\b(gsk_[A-Za-z0-9]{12,}|sk-[A-Za-z0-9_-]{16,})\b/g, "[REDACTED_KEY]");
+  out = out.replace(/\bBearer\s+[A-Za-z0-9._-]{16,}\b/gi, "Bearer [REDACTED]");
+  return out;
+}
+
 export default function EmployeeSupportPage() {
   const { user } = useAuth();
   const { notify } = useToast();
@@ -260,11 +270,12 @@ export default function EmployeeSupportPage() {
         setActiveConvId(convId);
       }
 
+      const safePreview = redactSensitivePreview(text);
       const optimisticUserMsg: ChatMessage = {
         id: `temp-${Date.now()}`,
         conversation_id: convId,
         role: "user",
-        content: text,
+        content: safePreview,
         source_used: null,
         citations: [],
         verification_status: null,
@@ -570,23 +581,21 @@ export default function EmployeeSupportPage() {
             <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
               {messages.length === 0 ? (
                 <div className="space-y-4 py-6">
-                  <div>
+                  <div className="rounded-lg border border-blue-100 bg-blue-50/50 p-4 space-y-1.5">
                     <h2 className="text-sm font-semibold text-slate-900">
                       How can IT Support help you today?
                     </h2>
-                    <p className="mt-1 text-xs text-slate-600">
-                      The copilot checks internal company guides first, grades
-                      evidence, and only uses public web search for eligible
-                      external outage/status questions.
+                    <p className="text-xs text-slate-600">
+                      Welcome{user?.full_name ? `, ${user.full_name.split(" ")[0]}` : ""}! Ask any IT question, attach an error log with the paperclip icon, or pick a common request below. Never share passwords, PINs, or MFA codes.
                     </p>
                   </div>
-                  <div className="flex flex-wrap gap-2">
+                  <div className="grid gap-2 sm:grid-cols-2">
                     {SUGGESTED_STARTERS.map((prompt) => (
                       <button
                         key={prompt}
                         type="button"
                         onClick={() => handleSend(prompt)}
-                        className="rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-left text-xs text-slate-700 hover:border-blue-300 hover:bg-blue-50"
+                        className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-left text-xs text-slate-700 hover:border-blue-300 hover:bg-blue-50 transition"
                       >
                         {prompt}
                       </button>

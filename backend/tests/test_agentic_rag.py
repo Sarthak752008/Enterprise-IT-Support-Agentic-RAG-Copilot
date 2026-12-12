@@ -350,9 +350,10 @@ def test_agentic_rag_routes_tavily_safety_retry_and_isolation(
         secret_turn = client.post(
             f"/api/v1/chat/conversations/{conv_id}/messages",
             headers=emp1_headers,
-            json={"message": "hello password=SuperSecret123!"},
+            json={"message": "my password is SuperSecret123!"},
         )
         assert secret_turn.status_code == 200
+        assert "redacted" in secret_turn.json()["content"].lower()
         msgs_after = client.get(
             f"/api/v1/chat/conversations/{conv_id}/messages",
             headers=emp1_headers,

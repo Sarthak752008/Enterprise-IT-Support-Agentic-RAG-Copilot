@@ -74,12 +74,23 @@ def _get_owned_conversation(db: Session, conversation_id: str, user: User) -> Co
     return conv
 
 
-def _redact_sensitive_secrets(text: str) -> str:
-    """Redact accidental passwords, bearer tokens, or API keys before persistence/LLM calls."""
-    redacted = re.sub(r"(?i)(password|passwd|pwd|secret|token|api[_-]?key)\s*[:=]\s*\S+", r"\1=[REDACTED]", text)
+def _redact_sensitive_secrets(text: str) -> tuple[str, bool]:
+    """Redact accidental passwords, PINs, OTPs, bearer tokens, or API keys."""
+    redacted = re.sub(
+        r"(?i)\b(password|passwd|pwd|passcode|pin|otp|mfa\s*code|secret|token|api[\s_-]*key)\b(\s+(?:is|was|:|=)\s+|\s*[:=]\s*)(\S+)",
+        r"\1\2[REDACTED]",
+        text,
+    )
     redacted = re.sub(r"\b(gsk_[A-Za-z0-9]{12,}|sk-[A-Za-z0-9_-]{16,})\b", "[REDACTED_KEY]", redacted)
     redacted = re.sub(r"(?i)\bBearer\s+[A-Za-z0-9._-]{16,}\b", "Bearer [REDACTED]", redacted)
-    return redacted
+    return redacted, redacted != text
+
+
+def _derive_chat_title(text: str) -> str:
+    cleaned = re.sub(r"\s+", " ", text).strip()
+    if len(cleaned) <= 56:
+        return cleaned or "New IT Support Chat"
+    return cleaned[:53].rsplit(" ", 1)[0].rstrip() + "..."
 
 
 def _run_copilot_turn(
@@ -93,7 +104,7 @@ def _run_copilot_turn(
     tavily: TavilySearchClient,
     progress_cb: Any = None,
 ) -> ChatMessage:
-    safe_question = _redact_sensitive_secrets(question.strip())
+    safe_question, was_redacted = _redact_sensitive_secrets(question.strip())
     user_msg = ChatMessage(
         conversation_id=conv.id,
         organization_id=user.organization_id,
@@ -103,8 +114,45 @@ def _run_copilot_turn(
     )
     db.add(user_msg)
     if conv.title == "New IT Support Chat":
-        conv.title = safe_question[:80]
+        conv.title = _derive_chat_title(safe_question)
     db.flush()
+
+    if was_redacted:
+        if progress_cb:
+            progress_cb("complete", "Security guard redacted sensitive credential input")
+        assistant_msg = ChatMessage(
+            conversation_id=conv.id,
+            organization_id=user.organization_id,
+            user_id=user.id,
+            role="assistant",
+            content=(
+                "For your security, I detected and redacted a **password, PIN, OTP, or API key** from your message. "
+                "Please never share credentials or MFA codes in IT Support chat.\n\n"
+                "Describe the issue (for example: *locked account*, *MFA reset*, or *VPN error code*) and I will guide you safely."
+            ),
+            source_used="direct_response",
+            citations=[],
+            verification_status="verified",
+            verification_reasons=["Security guard intercepted and redacted sensitive credentials before LLM execution."],
+            issue_category="Identity & Access",
+            suggested_priority="P3",
+            needs_clarification=False,
+            suggested_next_step="Ask your IT question without sharing passwords or MFA codes.",
+            ticket_draft=None,
+            workflow_trace=[
+                {
+                    "node": "secret_redaction_guard",
+                    "duration_ms": 0.1,
+                    "summary": "Detected and redacted sensitive credential before LLM/Tavily.",
+                }
+            ],
+            model_name="security-guard",
+            latency_ms=1,
+        )
+        db.add(assistant_msg)
+        db.commit()
+        db.refresh(assistant_msg)
+        return assistant_msg
 
     t0 = time.perf_counter()
     graph = build_copilot_graph(

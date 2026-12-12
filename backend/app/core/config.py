@@ -59,6 +59,7 @@ class Settings(BaseSettings):
     admin_password: str = ""
     admin_name: str = "System Administrator"
     admin_api_key: str = ""
+    dev_quick_login_pin: str = "2026"
     default_org_name: str = "Enterprise IT Workspace"
 
     model_config = SettingsConfigDict(
