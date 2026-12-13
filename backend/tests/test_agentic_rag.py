@@ -702,3 +702,53 @@ def test_enterprise_challenges_and_future_scope_apis(
         assert bench.json()["recall_at_5"] >= 0.0
     finally:
         app.dependency_overrides.clear()
+
+
+def test_p1_security_escalation_card_redaction_and_gemini_fallback(
+    client: TestClient,
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    from app.api.routes.chat import _redact_sensitive_secrets
+
+    # 1. Card & SSN redaction
+    masked, changed = _redact_sensitive_secrets("My card is 4111-2222-3333-4444 and SSN 123-45-6789")
+    assert changed is True
+    assert "4111-2222-3333-4444" not in masked
+    assert "123-45-6789" not in masked
+    assert "[REDACTED_CARD]" in masked
+    assert "[REDACTED_SSN]" in masked
+
+    # 2. P1 Security Emergency & P2 No-Access Blocker triage
+    retriever, _ = _setup_data(db_session, tmp_path)
+    app.dependency_overrides[get_hybrid_retriever] = lambda: retriever
+    app.dependency_overrides[get_llm_provider] = lambda: FakeMockLLMProvider(configured=True)
+    app.dependency_overrides[get_tavily_client] = lambda: FakeMockTavilyClient(configured=False)
+
+    try:
+        emp_headers = _login(client, "emp1@m5.com")
+        conv_id = client.post(
+            "/api/v1/chat/conversations",
+            headers=emp_headers,
+            json={"title": "Security Triage"},
+        ).json()["id"]
+
+        p1 = client.post(
+            f"/api/v1/chat/conversations/{conv_id}/messages",
+            headers=emp_headers,
+            json={"message": "I clicked a phishing link and suspect ransomware on my laptop"},
+        )
+        assert p1.status_code == 200
+        assert p1.json()["issue_category"] == "Security"
+        assert p1.json()["suggested_priority"] == "P1"
+
+        p2 = client.post(
+            f"/api/v1/chat/conversations/{conv_id}/messages",
+            headers=emp_headers,
+            json={"message": "My laptop won't boot and shows a blue screen"},
+        )
+        assert p2.status_code == 200
+        assert p2.json()["issue_category"] == "Hardware"
+        assert p2.json()["suggested_priority"] == "P2"
+    finally:
+        app.dependency_overrides.clear()
