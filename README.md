@@ -1,6 +1,6 @@
 # Enterprise IT Support Agentic RAG Copilot
 
-An enterprise-grade **AI IT Service Management (ITSM)** platform powered by a **Private-Knowledge-First LangGraph Agentic RAG** engine, hybrid retrieval (**BM25 + Dense Embeddings + Reciprocal Rank Fusion + CrossEncoder Reranking**), evidence grading, bounded query rewriting, sanitized Tavily public web fallback, answer verification, and human-confirmed ticket & SLA management.
+An enterprise-grade **AI IT Service Management (ITSM)** platform powered by a **Private-Knowledge-First LangGraph Agentic RAG** engine, hybrid retrieval (**BM25 + Dense Embeddings + Reciprocal Rank Fusion + CrossEncoder Reranking**), evidence grading, bounded query rewriting, sanitized public web search, answer verification, and human-confirmed ticket & SLA management.
 
 ---
 
@@ -25,7 +25,7 @@ flowchart TB
         LG["LangGraph 13-Node Orchestrator"]
         HYB["Hybrid Retriever: BM25 + Dense + RRF + CrossEncoder"]
         LLM["Groq-Compatible LLM Provider"]
-        WEB["Tavily Public Web Search (Sanitized)"]
+        WEB["Public Web Search (Tavily or Groq)"]
     end
 
     subgraph Storage["Persistence & Indexes"]
@@ -59,19 +59,20 @@ flowchart TD
     R -->|"Greeting / General"| DR["Direct LLM Response"]
     R -->|"Out of Scope"| OOS["Polite Scope Boundary Reply"]
     R -->|"IT Support Query"| KB["Hybrid Private KB Retrieval<br/>(BM25 + Dense + RRF + CrossEncoder)"]
+    R -->|"Public Status or Advisory"| WCHK{"Public Web Search Available?"}
 
     KB --> G{"KB Evidence Grader"}
     G -->|"GOOD"| GEN["Generate Grounded Answer<br/>from Private KB"]
     G -->|"WEAK (retries < 2)"| RW["Rewrite Query & Retry KB"]
     RW --> KB
 
-    G -->|"INSUFFICIENT"| WCHK{"Eligible for Public<br/>Web Search?"}
-    WCHK -->|"Yes: Public/Current Outage<br/>(Sanitized Query)"| TAV["Tavily Web Search"]
-    WCHK -->|"No: Company-Specific Policy"| DRAFT["Prepare Editable Ticket Draft<br/>+ Ask Clarification"]
+    G -->|"INSUFFICIENT"| DRAFT["Prepare Editable Ticket Draft<br/>+ Ask Clarification"]
+    WCHK -->|"Yes (Sanitized Query)"| WEB["Public Web Search"]
+    WCHK -->|"No"| UNV["Explain What Could Be Verified"]
 
-    TAV --> WG{"Web Evidence Grader"}
-    WG -->|"GOOD"| WGEN["Generate Answer from<br/>External Web Sources"]
-    WG -->|"WEAK / Disabled"| DRAFT
+    WEB --> WG{"Web Evidence Grader"}
+    WG -->|"GOOD / PARTIAL"| WGEN["Generate Answer from<br/>External Web Sources"]
+    WG -->|"WEAK"| UNV
 
     GEN & WGEN --> VER["Faithfulness & Citation Verification"]
     VER --> ANS["Final Cited Answer + Agent Trace"]
@@ -120,7 +121,7 @@ flowchart LR
 - **Multimodal Error Screenshot Diagnosis**: Upload `.png`, `.jpg`, `.jpeg`, or `.webp` error screenshots in AI Support (`POST /api/v1/chat/conversations/{id}/analyze-image`) to extract error codes via Gemini Vision / Ollama and run Agentic RAG + Approval Gate.
 - **Diagnostic Approval Gate**: Simulated IT remediation tools (`reset_vpn_client_profile`, `reset_printer_spooler_queue`, `restart_application_service`, `request_access_entitlement_sync`) gated behind SHA-256 hash verification, 15-minute expiry, and post-action probes.
 - **Hybrid Search + Reranking**: Combines exact keyword search (`rank-bm25`) with semantic dense search (`sentence-transformers/all-MiniLM-L6-v2`) via **Reciprocal Rank Fusion (RRF)** and optional **CrossEncoder** reranking (`cross-encoder/ms-marco-MiniLM-L-6-v2`).
-- **Sanitized Tavily Web Fallback**: Strips emails, IPs, internal hostnames, and tokens before querying public web sources, and never sends private company queries to external search.
+- **Sanitized Public Web Search**: Uses Tavily when configured and Groq’s built-in web search as a fallback. Public IT queries are sanitized before searching. Private company queries use company knowledge.
 - **Interactive Citations & Verification**: Clickable source chips expand section/page/version details; answers are verified against retrieved context.
 - **Live Agent Trace Panel**: Collapsible panel streaming real-time LangGraph node execution, retrieval route, verification status, citations, and latency.
 

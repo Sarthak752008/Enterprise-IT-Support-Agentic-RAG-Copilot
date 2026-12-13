@@ -11,25 +11,28 @@ from app.api.routes.approvals import router as approvals_router
 from app.api.routes.auth import router as auth_router
 from app.api.routes.chat import router as chat_router
 from app.api.routes.health import router as health_router
-from app.api.routes.knowledge import get_hybrid_retriever, router as knowledge_router
+from app.api.routes.knowledge import router as knowledge_router
 from app.api.routes.observability import router as observability_router
 from app.api.routes.tickets import router as tickets_router
 from app.api.routes.users import router as users_router
 from app.core.config import get_settings
 from app.core.middleware import SecurityAndCorrelationMiddleware, get_request_id
+from app.rag.embeddings import EmbeddingLoadError, get_default_embedding_provider
+from app.rag.reranker import get_default_reranker
 
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
     settings = get_settings()
     if settings.app_env != "test":
-        def _prewarm() -> None:
+        def _prewarm_embeddings() -> None:
             try:
-                retriever = get_hybrid_retriever()
-                retriever._embedding_provider.embed_query("warmup")
-            except Exception:
+                get_default_embedding_provider().embed_query("warmup")
+            except EmbeddingLoadError:
                 pass
-        threading.Thread(target=_prewarm, daemon=True).start()
+
+        threading.Thread(target=_prewarm_embeddings, name="embedding-warmup", daemon=True).start()
+        get_default_reranker().start_warmup()
     yield
 
 

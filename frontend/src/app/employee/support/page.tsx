@@ -534,8 +534,8 @@ export default function EmployeeSupportPage() {
             </p>
             <p className="mt-0.5 text-xs text-amber-800">
               Requests will run in safe degraded mode without fabricating AI
-              answers. Public web search (Tavily):{" "}
-              {statusInfo.tavily_configured ? "Configured" : "Disabled"}.
+              answers. Public web search{" "}
+              {statusInfo.public_web_configured ? "is configured" : "is disabled"}.
             </p>
           </div>
         </div>
@@ -758,7 +758,7 @@ export default function EmployeeSupportPage() {
                       {msg.citations && msg.citations.length > 0 ? (
                         <div className="mt-3 border-t border-slate-200 pt-2.5 space-y-2">
                           <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-600">
-                            Verified Sources (click to inspect)
+                            {msg.source_used === "public_web" ? "Web Sources" : "Verified Sources (click to inspect)"}
                           </p>
                           <div className="flex flex-wrap gap-1.5">
                             {msg.citations.map((cit, idx) => {

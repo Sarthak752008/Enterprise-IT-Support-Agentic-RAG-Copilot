@@ -151,6 +151,22 @@ def seed_demo_docs() -> int:
 """,
             ),
             (
+                "Microsoft 365 Work Account Recovery Guide",
+                "microsoft365_work_account_recovery.md",
+                """# Microsoft 365 Work Account Recovery
+
+## Forgotten password for work or school access
+The Microsoft work or school account is used to sign in to Microsoft Teams (including MS Teams), Outlook, and other Microsoft 365 apps.
+1. Open https://passwordreset.microsoftonline.com/ and enter your work or school email address.
+2. Verify your identity using a recovery method already registered with your organization.
+3. Set a new password and sign back in to your app.
+
+If self-service is disabled or verification fails, use the contact option on the recovery screen or ask your organization's IT help desk.
+Keep your password and verification codes in the official recovery flow.
+Microsoft guidance: https://support.microsoft.com/en-us/accounts-billing/work-school/work-school-password-tips
+""",
+            ),
+            (
                 "Approved Software Installation Manual",
                 "software_install_manual.md",
                 """# Approved Software Installation Manual

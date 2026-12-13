@@ -2,9 +2,17 @@
 
 from dataclasses import dataclass
 from functools import lru_cache
+import re
+from threading import Lock, Thread
 
 from app.core.config import get_settings
+from app.rag.embeddings import transformer_load_lock
 from app.rag.fusion import FusedCandidate
+
+_COORDINATED_REQUEST = re.compile(
+    r"\s+and\s+(?=(?:(?:i|we)\s+)?(?:need to|want to|have to|cannot|can't|how do|how can|what should)\b)",
+    re.I,
+)
 
 
 @dataclass
@@ -25,22 +33,25 @@ class CrossEncoderReranker:
         self.enabled = settings.enable_cross_encoder if enabled is None else enabled
         self._model: object | None = None
         self._load_error: str | None = None
+        self._load_started = False
+        self._load_lock = Lock()
 
-    def _get_model(self) -> object | None:
-        if not self.enabled:
-            return None
-        if self._model is not None:
-            return self._model
-        if self._load_error is not None:
-            return None
+    def start_warmup(self) -> None:
+        """Start loading the optional model once, outside the request path."""
+        with self._load_lock:
+            if not self.enabled or self._load_started:
+                return
+            Thread(target=self._load_model, name="cross-encoder-warmup", daemon=True).start()
+            self._load_started = True
+
+    def _load_model(self) -> None:
         try:
-            from sentence_transformers import CrossEncoder
+            with transformer_load_lock:
+                from sentence_transformers import CrossEncoder
 
-            self._model = CrossEncoder(self.model_name, device="cpu")
-            return self._model
+                self._model = CrossEncoder(self.model_name, device="cpu")
         except Exception as exc:
             self._load_error = str(exc)
-            return None
 
     def rerank(
         self, *, query: str, candidates: list[FusedCandidate], top_k: int = 3
@@ -55,23 +66,42 @@ class CrossEncoderReranker:
                 fallback_reason="CrossEncoder disabled by configuration",
             )
 
-        model = self._get_model()
+        model = self._model
         if model is None:
+            self.start_warmup()
             return RerankOutput(
                 candidates=candidates[:top_k],
                 reranker_used=False,
-                fallback_reason=f"CrossEncoder unavailable: {self._load_error or 'load failed'}",
+                fallback_reason=(
+                    f"CrossEncoder unavailable: {self._load_error}"
+                    if self._load_error
+                    else "CrossEncoder is warming up"
+                ),
             )
 
-        pairs = [(query, c.content) for c in candidates]
+        clauses = _COORDINATED_REQUEST.split(query, maxsplit=1)
+        queries = [query]
+        if top_k > 1 and len(clauses) == 2 and all(len(clause.split()) >= 3 for clause in clauses):
+            queries.extend(clauses)
+        passages = [f"{c.document_title}\n{c.section_title}\n{c.content}" for c in candidates]
+        pairs = [(search_query, passage) for search_query in queries for passage in passages]
         scores = model.predict(pairs)  # type: ignore[attr-defined]
+        num_candidates = len(candidates)
         scored = sorted(
-            zip(candidates, scores),
+            zip(candidates, scores[:num_candidates]),
             key=lambda pair: float(pair[1]),
             reverse=True,
         )
+        selected: dict[str, FusedCandidate] = {}
+        for position in range(1, len(queries)):
+            offset = position * num_candidates
+            best = max(range(num_candidates), key=lambda index: float(scores[offset + index]))
+            candidate = candidates[best]
+            selected.setdefault(candidate.chunk_id, candidate)
+        for candidate, _ in scored:
+            selected.setdefault(candidate.chunk_id, candidate)
         return RerankOutput(
-            candidates=[item for item, _ in scored[:top_k]],
+            candidates=list(selected.values())[:top_k],
             reranker_used=True,
         )
 

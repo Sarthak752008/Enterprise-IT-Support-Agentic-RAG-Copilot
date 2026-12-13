@@ -10,7 +10,6 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import PlainTextResponse, StreamingResponse
-from langgraph.checkpoint.memory import MemorySaver
 from sqlalchemy.orm import Session
 
 from app.agents.cache import CachedResponse, shared_response_cache
@@ -21,6 +20,7 @@ from app.agents.llm import (
     MultiModelLLMProvider,
     get_multimodel_status,
 )
+from app.agents.public_web import PublicWebSearchClient
 from app.agents.tavily_client import TavilySearchClient
 from app.api.routes.approvals import compute_approval_hash, serialize_approval
 from app.api.routes.knowledge import get_hybrid_retriever
@@ -47,9 +47,6 @@ from app.schemas.chat import (
 )
 
 router = APIRouter(prefix="/chat", tags=["chat"])
-
-_shared_checkpointer = MemorySaver()
-
 
 def get_llm_provider() -> LLMProvider:
     """Dependency provider for LLMProvider (overridable in tests)."""
@@ -102,6 +99,19 @@ def _redact_sensitive_secrets(text: str) -> tuple[str, bool]:
     return redacted, redacted != text
 
 
+_FOLLOW_UP = re.compile(
+    r"\b(?:that (?:same |last |previous )?(?:error|issue|step|problem)|"
+    r"the (?:same|previous|last) (?:error|issue|step|problem)|same (?:one|device)|"
+    r"still (?:fails|doesn't work|isn't working)|try that|what (?:next|about (?:it|that)))\b|"
+    r"^\s*(?:how long\b|and\b|what if (?:it|that)\b|how (?:do|can) i (?:fix|do) (?:it|that)\b)",
+    re.I,
+)
+_SIMULATION_REQUEST = re.compile(
+    r"\b(?:simulate (?:an? |the )?|run (?:an? |the )?simulated )(?:diagnostic|remediation)\b",
+    re.I,
+)
+
+
 def _derive_chat_title(text: str) -> str:
     cleaned = re.sub(r"\s+", " ", text).strip()
     if len(cleaned) <= 56:
@@ -121,6 +131,24 @@ def _run_copilot_turn(
     progress_cb: Any = None,
 ) -> ChatMessage:
     safe_question, was_redacted = _redact_sensitive_secrets(question.strip())
+    previous_question = ""
+    if not was_redacted and _FOLLOW_UP.search(safe_question):
+        previous = (
+            db.query(ChatMessage.content)
+            .filter(
+                ChatMessage.conversation_id == conv.id,
+                ChatMessage.organization_id == user.organization_id,
+                ChatMessage.user_id == user.id,
+                ChatMessage.role == "user",
+            )
+            .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
+            .limit(3)
+            .all()
+        )
+        if previous:
+            previous_text = "\n".join(row[0][:400] for row in reversed(previous))
+            previous_question, _ = _redact_sensitive_secrets(previous_text)
+    wants_simulation = bool(_SIMULATION_REQUEST.search(safe_question))
     user_msg = ChatMessage(
         conversation_id=conv.id,
         organization_id=user.organization_id,
@@ -148,7 +176,7 @@ def _run_copilot_turn(
             ),
             source_used="direct_response",
             citations=[],
-            verification_status="verified",
+            verification_status=None,
             verification_reasons=["Security guard intercepted and redacted sensitive credentials before LLM execution."],
             issue_category="Identity & Access",
             suggested_priority="P3",
@@ -159,7 +187,7 @@ def _run_copilot_turn(
                 {
                     "node": "secret_redaction_guard",
                     "duration_ms": 0.1,
-                    "summary": "Detected and redacted sensitive credential before LLM/Tavily.",
+                    "summary": "Detected and redacted sensitive credential before LLM or web search.",
                 }
             ],
             model_name="security-guard",
@@ -194,6 +222,8 @@ def _run_copilot_turn(
         llm.is_configured
         and user.role == UserRole.EMPLOYEE
         and not has_private_docs
+        and not previous_question
+        and not wants_simulation
     ):
         cached = shared_response_cache.get(user.organization_id, safe_question, kb_fingerprint)
         if cached is not None:
@@ -225,7 +255,6 @@ def _run_copilot_turn(
         retriever=retriever,
         llm=llm,
         tavily=tavily,
-        checkpointer=_shared_checkpointer,
         progress_cb=progress_cb,
     )
     thread_id = f"{user.organization_id}:{user.id}:{conv.id}"
@@ -237,6 +266,7 @@ def _run_copilot_turn(
             "conversation_id": conv.id,
             "thread_id": thread_id,
             "original_question": safe_question,
+            "previous_question": previous_question,
             "workflow_trace": [],
             "prompt_tokens": 0,
             "completion_tokens": 0,
@@ -249,15 +279,15 @@ def _run_copilot_turn(
     source_used = final_state.get("source_used")
     approval_id: str | None = None
 
-    if source_used in {"private_kb", "insufficient_evidence"}:
+    if wants_simulation and source_used in {"private_kb", "insufficient_evidence"} and final_state.get("issue_priority") != "P1":
         diag = run_readonly_diagnostic(
             str(final_state.get("issue_category") or ""), safe_question
         )
         if diag is not None:
             proposal = diag["proposal"]
             answer_text = (
-                f"{answer_text}\n\n**Automated Diagnostic Check (`{diag['tool']}`):** "
-                f"{diag['finding']}"
+                f"{answer_text}\n\n**Simulated diagnostic (`{diag['tool']}`).** "
+                f"This demo scenario illustrates a possible cause. {diag['finding']}"
             )
             approval_row = ActionApproval(
                 organization_id=user.organization_id,
@@ -304,9 +334,11 @@ def _run_copilot_turn(
     if (
         llm.is_configured
         and not has_private_docs
+        and not previous_question
+        and not wants_simulation
         and approval_id is None
         and not assistant_msg.ticket_draft
-        and source_used in {"private_kb", "direct_response"}
+        and source_used == "private_kb"
         and assistant_msg.verification_status == "verified"
     ):
         shared_response_cache.set(
@@ -334,7 +366,7 @@ async def get_chat_status(
     llm: LLMProvider = Depends(get_llm_provider),
     tavily: TavilySearchClient = Depends(get_tavily_client),
 ) -> ChatStatusOut:
-    """Report whether LLM, multimodal vision, and Tavily integrations are configured."""
+    """Report which model, vision, and public web search integrations are configured."""
     providers = get_multimodel_status()
     multimodal_ready = (
         providers["gemini"]["status"] == "configured"
@@ -348,6 +380,7 @@ async def get_chat_status(
         llm_configured=llm.is_configured,
         llm_model=llm.model_name,
         tavily_configured=tavily.is_configured,
+        public_web_configured=PublicWebSearchClient(tavily=tavily).is_configured,
         multimodal_ready=multimodal_ready,
         providers=providers,
     )

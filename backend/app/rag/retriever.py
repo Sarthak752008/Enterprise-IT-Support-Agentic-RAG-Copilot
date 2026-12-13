@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.rag.bm25_index import BM25Hit, BM25Retriever, normalize_query
-from app.rag.embeddings import EmbeddingProvider, get_default_embedding_provider
+from app.rag.embeddings import EmbeddingLoadError, EmbeddingProvider, get_default_embedding_provider
 from app.rag.fusion import FusedCandidate, rrf_fuse
 from app.rag.reranker import CrossEncoderReranker, get_default_reranker
 from app.rag.vectorstore import VectorHit, VectorStore, build_vector_store
@@ -105,13 +105,18 @@ class HybridRetriever:
         dense_hits: list[VectorHit] = []
         if mode in ("hybrid", "dense"):
             t_dense = time.perf_counter()
-            q_vec = self.embedder.embed_query(norm_query)
-            dense_hits = self.vector_store.query(
-                query_embedding=q_vec,
-                organization_id=organization_id,
-                user_role=user_role,
-                top_k=pool_size,
-            )
+            try:
+                q_vec = self.embedder.embed_query(norm_query)
+            except EmbeddingLoadError:
+                if mode == "dense":
+                    raise
+            else:
+                dense_hits = self.vector_store.query(
+                    query_embedding=q_vec,
+                    organization_id=organization_id,
+                    user_role=user_role,
+                    top_k=pool_size,
+                )
             if dense_hits:
                 from app.models.document import Document
 

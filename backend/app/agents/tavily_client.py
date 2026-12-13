@@ -21,7 +21,7 @@ class WebSearchResult:
 def sanitize_public_query(query: str) -> str:
     """
     Strip emails, IPv4 addresses, internal hostnames, and token-like strings
-    before sending any eligible public query to Tavily.
+    before sending any eligible query to a public search provider.
     """
     cleaned = re.sub(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", "[redacted-email]", query)
     cleaned = re.sub(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", "[redacted-ip]", cleaned)

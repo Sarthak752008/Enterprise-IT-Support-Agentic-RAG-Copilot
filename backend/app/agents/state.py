@@ -12,18 +12,25 @@ class CopilotState(TypedDict, total=False):
     conversation_id: str
     thread_id: str
     original_question: str
+    previous_question: str
+    resolved_question: str
     normalized_query: str
+    retrieval_queries: list[str]
     intent: str
     issue_category: str
     issue_priority: str
     is_public_current_query: bool
+    is_public_guidance_query: bool
+    public_subject: str
     retrieval_attempts: int
     retrieved_chunks: list[dict[str, Any]]
     kb_evidence_grade: str
     kb_grade_reason: str
+    kb_grader_unavailable: bool
     web_results: list[dict[str, Any]]
     web_evidence_grade: str
     web_grade_reason: str
+    web_search_unavailable: bool
     answer: str
     citations: list[dict[str, Any]]
     verification_status: str

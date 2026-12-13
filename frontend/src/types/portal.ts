@@ -196,6 +196,7 @@ export interface ChatStatus {
   llm_configured: boolean;
   llm_model: string;
   tavily_configured: boolean;
+  public_web_configured: boolean;
   multimodal_ready?: boolean;
   providers?: MultiModelProvidersStatus;
 }

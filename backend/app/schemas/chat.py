@@ -12,6 +12,7 @@ class ChatStatusOut(BaseModel):
     llm_configured: bool
     llm_model: str
     tavily_configured: bool
+    public_web_configured: bool = False
     multimodal_ready: bool = False
     providers: dict[str, Any] = {}
 

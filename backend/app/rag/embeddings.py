@@ -4,8 +4,13 @@ from abc import ABC, abstractmethod
 from functools import lru_cache
 import hashlib
 import math
+from threading import Lock
 
 from app.core.config import get_settings
+
+
+# Transformer constructors can share PyTorch's weight-initialization context.
+transformer_load_lock = Lock()
 
 
 class EmbeddingLoadError(RuntimeError):
@@ -41,17 +46,20 @@ class SentenceTransformerEmbeddingProvider(EmbeddingProvider):
     def _get_model(self) -> object:
         if self._model is not None:
             return self._model
-        try:
-            from sentence_transformers import SentenceTransformer
+        with transformer_load_lock:
+            if self._model is not None:
+                return self._model
+            try:
+                from sentence_transformers import SentenceTransformer
 
-            model = SentenceTransformer(self.model_name, device="cpu")
-            self._model = model
-            self._dimension = int(model.get_sentence_embedding_dimension() or 384)
-            return model
-        except Exception as exc:
-            raise EmbeddingLoadError(
-                f"Failed to load embedding model '{self.model_name}': {exc}"
-            ) from exc
+                model = SentenceTransformer(self.model_name, device="cpu")
+                self._dimension = int(model.get_sentence_embedding_dimension() or 384)
+                self._model = model
+                return model
+            except Exception as exc:
+                raise EmbeddingLoadError(
+                    f"Failed to load embedding model '{self.model_name}': {exc}"
+                ) from exc
 
     @property
     def dimension(self) -> int:

@@ -47,12 +47,12 @@ const PIPELINE_STAGES: PipelineStage[] = [
   {
     id: "grading",
     label: "Evidence Grading",
-    matches: ["grade_kb_evidence"],
+    matches: ["grade_kb_evidence", "grade_web_evidence"],
   },
   {
     id: "rewrite_tavily",
-    label: "Query Rewrite / Tavily Search",
-    matches: ["rewrite_query", "decide_external_search", "tavily_web_search"],
+    label: "Query Rewrite / Web Search",
+    matches: ["rewrite_query", "decide_external_search", "search_public_web", "tavily_web_search"],
   },
   {
     id: "generation",

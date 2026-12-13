@@ -1,6 +1,9 @@
 """Milestone 4 tests: tokenizer, BM25, ChromaDB, ACL, RRF, CrossEncoder fallback, and API."""
 
 from pathlib import Path
+import sys
+from threading import Event
+from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 import pytest
@@ -98,6 +101,63 @@ def test_rrf_fusion_and_deduplication() -> None:
     assert fused[0].chunk_id == "c2"
     assert fused[0].bm25_rank == 2
     assert fused[0].dense_rank == 1
+
+
+def test_reranker_uses_fusion_order_while_the_model_loads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    loading = Event()
+    release = Event()
+
+    class SlowCrossEncoder:
+        def __init__(self, _name: str, *, device: str) -> None:
+            loading.set()
+            release.wait(timeout=2)
+
+        def predict(self, pairs: list[tuple[str, str]]) -> list[float]:
+            return [1.0] * len(pairs)
+
+    monkeypatch.setitem(sys.modules, "sentence_transformers", SimpleNamespace(CrossEncoder=SlowCrossEncoder))
+    candidates = rrf_fuse(
+        bm25_hits=[BM25Hit("c1", "d1", "VPN Guide", "md", 1, 1, "VPN", "Fix VPN", 5.0, 1)],
+        dense_hits=[],
+    )
+    reranker = CrossEncoderReranker(enabled=True)
+    try:
+        result = reranker.rerank(query="VPN", candidates=candidates)
+        assert result.candidates == candidates
+        assert not result.reranker_used
+        assert loading.wait(timeout=2)
+    finally:
+        release.set()
+
+
+def test_reranker_preserves_evidence_for_two_independent_issues(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    candidates = rrf_fuse(
+        bm25_hits=[
+            BM25Hit("c1", "d1", "MFA policy", "md", 1, 1, "MFA", "Reset MFA", 5.0, 1),
+            BM25Hit("c2", "d2", "VPN guide", "md", 1, 1, "VPN", "Reconnect VPN", 4.0, 2),
+            BM25Hit("c3", "d3", "Lost device SOP", "md", 1, 1, "P1", "Report theft", 3.0, 3),
+        ],
+        dense_hits=[],
+    )
+
+    class Model:
+        def predict(self, pairs: list[tuple[str, str]]) -> list[int]:
+            scores = []
+            for query, content in pairs:
+                ranking = {"MFA": 10, "VPN": 8, "Lost": 1}
+                if "and need" not in query and "lost" in query.lower():
+                    ranking = {"Lost": 10, "MFA": 2, "VPN": 1}
+                scores.append(ranking[content.split()[0]])
+            return scores
+
+    reranker = CrossEncoderReranker(enabled=True)
+    monkeypatch.setattr(reranker, "_model", Model())
+    result = reranker.rerank(query="Lost my corporate laptop and need to reset MFA", candidates=candidates, top_k=2)
+    assert {candidate.document_title for candidate in result.candidates} == {"Lost device SOP", "MFA policy"}
 
 
 def test_chroma_dimension_mismatch_does_not_delete_existing_index(tmp_path: Path) -> None:

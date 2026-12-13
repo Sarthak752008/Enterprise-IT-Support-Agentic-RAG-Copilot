@@ -3,9 +3,10 @@
 from pathlib import Path
 
 from fastapi.testclient import TestClient
+import httpx
 from sqlalchemy.orm import Session
 
-from app.agents.llm import LLMProvider, LLMResult
+from app.agents.llm import LLMProvider, LLMProviderError, LLMResult
 from app.agents.tavily_client import WebSearchResult, sanitize_public_query
 from app.api.routes.chat import get_llm_provider, get_tavily_client
 from app.api.routes.knowledge import get_hybrid_retriever
@@ -14,6 +15,7 @@ from app.core.config import get_settings
 from app.main import app
 from app.models.document import AccessScope
 from app.models.organization import Organization
+from app.models.ticket import Ticket, TicketStatus
 from app.models.user import User, UserRole
 from app.rag.embeddings import DeterministicHashEmbeddingProvider
 from app.rag.index_adapter import ActiveVectorIndexAdapter
@@ -54,7 +56,9 @@ class FakeMockLLMProvider(LLMProvider):
             if low_usr.strip() in {"hi", "hello", "hey"}:
                 return LLMResult('{"intent":"greeting_general","is_public_current_query":false}', self.model_name, 10, 5)
             if "teams" in low_usr and "outage" in low_usr:
-                return LLMResult('{"intent":"public_current_info","is_public_current_query":true}', self.model_name, 10, 5)
+                return LLMResult('{"intent":"public_current_info","is_public_current_query":true,"public_subject":"Microsoft Teams"}', self.model_name, 10, 5)
+            if "github actions" in low_usr and "status" in low_usr:
+                return LLMResult('{"intent":"public_current_info","is_public_current_query":true,"public_subject":"GitHub Actions"}', self.model_name, 10, 5)
             return LLMResult('{"intent":"company_it_support","is_public_current_query":false}', self.model_name, 10, 5)
 
         if "classify the it issue" in low_sys:
@@ -71,14 +75,24 @@ class FakeMockLLMProvider(LLMProvider):
             return LLMResult('{"rewritten_query":"weak_trigger refined"}', self.model_name, 10, 6)
 
         if "public web snippets" in low_sys:
+            if "tenant-level teams incidents" in low_usr:
+                return LLMResult('{"grade":"GOOD","status_component":"Teams","status_quote":"All products are operational."}', self.model_name, 10, 6)
+            if "github actions is operational" in low_usr:
+                return LLMResult('{"grade":"GOOD","status_component":"GitHub Actions","status_quote":"GitHub Actions is operational."}', self.model_name, 10, 6)
             if "microsoft teams" in low_usr:
-                return LLMResult('{"grade":"GOOD","reason":"Official status snippet found."}', self.model_name, 10, 6)
+                return LLMResult('{"grade":"GOOD","status_component":"Microsoft Teams","status_quote":"Microsoft Teams incident advisory: investigating sign-in delays."}', self.model_name, 10, 6)
             return LLMResult('{"grade":"WEAK","reason":"Unrelated web results."}', self.model_name, 10, 6)
 
         if "verify whether the draft answer" in low_sys:
             return LLMResult('{"status":"verified","reasons":["Supported by retrieved source."]}', self.model_name, 10, 6)
 
         if "enterprise it support assistant" in low_sys:
+            if "tenant-level teams incidents" in low_usr:
+                if "include a link" in low_usr:
+                    return LLMResult("Check https://unprovided.example/teams.", self.model_name, 20, 15)
+                return LLMResult("The public Microsoft page directs admins to Service health for tenant-level Teams incidents.", self.model_name, 20, 15)
+            if "github actions is operational" in low_usr:
+                return LLMResult("GitHub’s status page reports that GitHub Actions is operational.", self.model_name, 20, 15)
             if "teams" in low_usr:
                 return LLMResult("1. Microsoft reported a Teams service advisory on the public status page.", self.model_name, 20, 15)
             return LLMResult("1. Sign out of AcmeVPN and retry MFA within 60 seconds for ERR_VPN_401.", self.model_name, 20, 15)
@@ -250,6 +264,20 @@ def test_agentic_rag_routes_tavily_safety_retry_and_isolation(
         assert weak_data["ticket_draft"]["requires_confirmation"] is True
         assert len(fake_tavily.outbound_queries) == 0
 
+        # Out-of-scope requests must not inherit or create a draft after an IT turn.
+        prompts_before = len(fake_llm.prompts_seen)
+        weather = client.post(
+            f"/api/v1/chat/conversations/{conv_id}/messages",
+            headers=emp1_headers,
+            json={"message": "whats the weather like today ?"},
+        )
+        assert weather.status_code == 200
+        assert weather.json()["source_used"] == "direct_response"
+        assert "outside IT Support scope" in weather.json()["content"]
+        assert weather.json()["ticket_draft"] is None
+        assert len(fake_llm.prompts_seen) == prompts_before
+        assert len(fake_tavily.outbound_queries) == 0
+
         # 4. Eligible public/current query uses Tavily with sanitized query (no private emails/IPs)
         pub = client.post(
             f"/api/v1/chat/conversations/{conv_id}/messages",
@@ -260,9 +288,98 @@ def test_agentic_rag_routes_tavily_safety_retry_and_isolation(
         pub_data = pub.json()
         assert pub_data["source_used"] == "public_web"
         assert pub_data["citations"][0]["url"] == "https://status.cloud.microsoft/"
+        assert pub_data["ticket_draft"] is None
         assert len(fake_tavily.outbound_queries) == 1
         assert "emp1@m5.com" not in fake_tavily.outbound_queries[0]
         assert "10.0.0.5" not in fake_tavily.outbound_queries[0]
+
+        fake_tavily._configured = False
+        monkeypatch.setattr(settings, "groq_api_key", "test-groq-key")  # type: ignore[attr-defined]
+        searched: list[str] = []
+
+        def browser_search(url: str, *, json: dict, **kwargs: object) -> httpx.Response:
+            assert url == "https://api.groq.com/openai/v1/responses"
+            assert json["tools"] == [{"type": "browser_search"}]
+            query = json["input"]
+            searched.append(query)
+            if "Microsoft Teams" in query:
+                page = "https://status.cloud.microsoft/ServiceStatus/view/Teams"
+                content = (
+                    "Microsoft service health\nL3: All products are operational.\n"
+                    "L4: See the admin center for tenant-level Teams incidents."
+                )
+            else:
+                page = "https://www.githubstatus.com/"
+                content = "GitHub Status\nL3: GitHub Actions is operational."
+            return httpx.Response(
+                200,
+                request=httpx.Request("POST", url),
+                json={
+                    "status": "incomplete",
+                    "output": [
+                        {"type": "mcp_call", "name": "browser.search", "output": "Search results"},
+                        {"type": "mcp_call", "name": "browser.open", "output": f"L1: URL: {page}\nL2: {content}"},
+                    ],
+                },
+            )
+
+        monkeypatch.setattr(httpx, "post", browser_search)  # type: ignore[attr-defined]
+        teams_status = client.post(
+            f"/api/v1/chat/conversations/{conv_id}/messages",
+            headers=emp1_headers,
+            json={"message": "What is the latest Microsoft Teams public service outage status?"},
+        )
+        assert teams_status.status_code == 200
+        status_data = teams_status.json()
+        assert status_data["source_used"] == "public_web"
+        assert status_data["verification_status"] == "partially_supported"
+        assert "remains unconfirmed" in status_data["content"]
+        assert "tenant-level Teams incidents" in status_data["content"]
+        assert status_data["citations"][0]["url"] == "https://status.cloud.microsoft/ServiceStatus/view/Teams"
+        assert status_data["ticket_draft"] is None
+
+        github_status = client.post(
+            f"/api/v1/chat/conversations/{conv_id}/messages",
+            headers=emp1_headers,
+            json={"message": "What is the latest GitHub Actions service status for emp1@m5.com?"},
+        )
+        assert github_status.status_code == 200
+        assert github_status.json()["citations"][0]["url"] == "https://www.githubstatus.com/"
+        assert github_status.json()["verification_status"] == "verified"
+        assert "operational" in github_status.json()["content"]
+        assert len(searched) == 2
+        assert "emp1@m5.com" not in searched[1]
+
+        unsafe_link = client.post(
+            f"/api/v1/chat/conversations/{conv_id}/messages",
+            headers=emp1_headers,
+            json={"message": "Is there a public Microsoft Teams outage? Include a link."},
+        ).json()
+        assert "unprovided.example" not in unsafe_link["content"]
+        assert unsafe_link["citations"][0]["url"] == "https://status.cloud.microsoft/ServiceStatus/view/Teams"
+
+        tenant_status = client.post(
+            f"/api/v1/chat/conversations/{conv_id}/messages",
+            headers=emp1_headers,
+            json={"message": "What is the Microsoft Teams outage status for our tenant?"},
+        )
+        assert tenant_status.status_code == 200
+        assert tenant_status.json()["ticket_draft"] is None
+        assert len(searched) == 3
+
+        def search_unavailable(url: str, **kwargs: object) -> httpx.Response:
+            return httpx.Response(503, request=httpx.Request("POST", url))
+
+        monkeypatch.setattr(httpx, "post", search_unavailable)  # type: ignore[attr-defined]
+        unavailable = client.post(
+            f"/api/v1/chat/conversations/{conv_id}/messages",
+            headers=emp1_headers,
+            json={"message": "Is there a public Microsoft Teams outage today?"},
+        )
+        assert unavailable.status_code == 200
+        assert unavailable.json()["source_used"] == "degraded"
+        assert "temporarily unavailable" in unavailable.json()["content"]
+        assert unavailable.json()["ticket_draft"] is None
 
         # 5. Feedback recording
         fb = client.post(
@@ -400,6 +517,50 @@ def test_agentic_rag_routes_tavily_safety_retry_and_isolation(
         app.dependency_overrides.clear()
 
 
+def test_public_search_requires_it_scope(client: TestClient, db_session: Session, tmp_path: Path) -> None:
+    class OverbroadPublicRouter(FakeMockLLMProvider):
+        def complete(self, **kwargs):
+            if "intent router" in kwargs["system_prompt"]:
+                question = kwargs["user_prompt"]
+                if "Ethereum" in question:
+                    return LLMResult('{"intent":"public_it_guidance"}', self.model_name)
+                return LLMResult(
+                    '{"intent":"public_current_info","is_public_current_query":true}',
+                    self.model_name,
+                )
+            return super().complete(**kwargs)
+
+    retriever, _ = _setup_data(db_session, tmp_path)
+    search = FakeMockTavilyClient()
+    app.dependency_overrides[get_hybrid_retriever] = lambda: retriever
+    app.dependency_overrides[get_llm_provider] = lambda: OverbroadPublicRouter()
+    app.dependency_overrides[get_tavily_client] = lambda: search
+    headers = _login(client, "emp1@m5.com")
+    conversation = client.post("/api/v1/chat/conversations", headers=headers, json={}).json()["id"]
+    path = f"/api/v1/chat/conversations/{conversation}/messages"
+
+    for question in (
+        "How much is BitCoin currently selling for ?",
+        "What's the current price of Ethereum?",
+        "What is the latest cricket score?",
+        "Is the stock market down today?",
+        "What is the status of the stock market?",
+    ):
+        result = client.post(path, headers=headers, json={"message": question})
+        assert result.status_code == 200
+        message = result.json()
+        assert not search.outbound_queries
+        assert message["source_used"] == "direct_response"
+        assert "outside IT Support scope" in message["content"]
+        assert message["ticket_draft"] is None
+        assert message["verification_status"] is None
+
+    vendor_status = "Is the Coinbase exchange API down?"
+    result = client.post(path, headers=headers, json={"message": vendor_status})
+    assert result.status_code == 200
+    assert search.outbound_queries == [vendor_status]
+
+
 def test_unconfigured_llm_returns_honest_degraded_mode(
     client: TestClient,
     db_session: Session,
@@ -453,7 +614,7 @@ def test_approval_gate_diagnostic_and_post_action_verification(
         vpn_msg = client.post(
             f"/api/v1/chat/conversations/{conv_id}/messages",
             headers=emp1_headers,
-            json={"message": "My VPN remains stuck on Connecting for vpn.northstar.example on laptop-042."},
+            json={"message": "Run a simulated diagnostic for my VPN stuck on Connecting on laptop-042."},
         )
         assert vpn_msg.status_code == 200
         approval = vpn_msg.json()["approval_request"]
@@ -496,7 +657,7 @@ def test_approval_gate_diagnostic_and_post_action_verification(
         printer_msg = client.post(
             f"/api/v1/chat/conversations/{conv_id}/messages",
             headers=emp1_headers,
-            json={"message": "My office printer queue is stuck on laptop-042."},
+            json={"message": "Simulate a diagnostic for my office printer queue stuck on laptop-042."},
         )
         assert printer_msg.status_code == 200
         p_approval = printer_msg.json()["approval_request"]
@@ -610,8 +771,107 @@ def test_multimodel_router_fallback_and_screenshot_analysis(
         assert res.status_code == 200
         body = res.json()
         assert body["source_used"] == "private_kb"
-        assert body["approval_request"] is not None
-        assert body["approval_request"]["action_name"] == "reset_vpn_client_profile"
+        assert body["approval_request"] is None
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_follow_up_and_local_support_actions(
+    client: TestClient, db_session: Session, tmp_path: Path,
+) -> None:
+    class FollowUpLLM(FakeMockLLMProvider):
+        def complete(self, **kwargs):
+            prompt = kwargs["user_prompt"]
+            system = kwargs["system_prompt"]
+            if "intent router" in system and "how long must I wait" in prompt:
+                if "ERR_VPN_401" in prompt:
+                    return LLMResult(
+                        '{"intent":"company_it_support","standalone_question":"How do I fix ERR_VPN_401 and when should I retry MFA?"}',
+                        self.model_name,
+                    )
+                return LLMResult('{"intent":"clarification_needed"}', self.model_name)
+            return super().complete(**kwargs)
+
+    retriever, users = _setup_data(db_session, tmp_path)
+    db_session.add(Ticket(
+        ticket_number="IT-TEST-01", organization_id=users["emp1"].organization_id,
+        requester_id=users["emp1"].id, title="Network access request", description="Test case",
+        status=TicketStatus.IN_PROGRESS,
+    ))
+    db_session.add(Ticket(
+        ticket_number="IT-TEST-02", organization_id=users["emp2"].organization_id,
+        requester_id=users["emp2"].id, title="Other employee request", description="Test case",
+    ))
+    db_session.commit()
+    app.dependency_overrides[get_hybrid_retriever] = lambda: retriever
+    app.dependency_overrides[get_llm_provider] = lambda: FollowUpLLM()
+    app.dependency_overrides[get_tavily_client] = lambda: FakeMockTavilyClient(configured=False)
+    try:
+        headers = _login(client, "emp1@m5.com")
+        conversation = client.post("/api/v1/chat/conversations", headers=headers, json={}).json()["id"]
+
+        def ask(message):
+            result = client.post(f"/api/v1/chat/conversations/{conversation}/messages",
+                                 headers=headers, json={"message": message})
+            assert result.status_code == 200
+            return result.json()
+
+        assert ask("How do I fix ERR_VPN_401?")["approval_request"] is None
+        assert "60 seconds" in ask("For that same error, how long must I wait before retrying MFA?")["content"]
+        stolen = ask("What should I do if my company laptop is lost or stolen?")
+        assert stolen["suggested_priority"] == "P1"
+        assert "IT Security" in stolen["content"] and "immediately" in stolen["content"]
+        ticket = ask("What is the status of my open IT support tickets?")
+        assert "IT-TEST-01" in ticket["content"] and "In progress" in ticket["content"]
+        assert "IT-TEST-02" not in ticket["content"]
+        assert ask("What's the weather?")["verification_status"] is None
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_vendor_guidance_and_model_outage_are_distinct_from_ticket_fallback(
+    client: TestClient, db_session: Session, tmp_path: Path,
+) -> None:
+    class GuidanceLLM(FakeMockLLMProvider):
+        def complete(self, **kwargs):
+            system = kwargs["system_prompt"]
+            prompt = kwargs["user_prompt"]
+            if "intent router" in system and "reset password" in prompt:
+                return LLMResult('{"intent":"public_it_guidance"}', self.model_name)
+            if "strict evidence grader" in system and "ERR_VPN_401" in prompt.splitlines()[0]:
+                raise LLMProviderError("429 rate limit")
+            if "public web snippets" in system:
+                return LLMResult('{"grade":"GOOD","reason":"The vendor documents self-service recovery."}', self.model_name)
+            if "enterprise IT Support assistant" in system or "Enterprise IT Support assistant" in system:
+                return LLMResult("Use the work account recovery portal and verify your identity.", self.model_name)
+            return super().complete(**kwargs)
+
+    class RecoverySearch(FakeMockTavilyClient):
+        def search(self, query: str, max_results: int = 4) -> list[WebSearchResult]:
+            self.outbound_queries.append(query)
+            return [WebSearchResult(
+                "Work account recovery", "https://support.microsoft.com/en-us/accounts-billing/work-school/work-school-password-tips",
+                "Use the work account recovery portal and complete identity verification.",
+            )]
+
+    retriever, _ = _setup_data(db_session, tmp_path)
+    search = RecoverySearch()
+    app.dependency_overrides[get_hybrid_retriever] = lambda: retriever
+    app.dependency_overrides[get_llm_provider] = lambda: GuidanceLLM()
+    app.dependency_overrides[get_tavily_client] = lambda: search
+    try:
+        headers = _login(client, "emp1@m5.com")
+        conversation = client.post("/api/v1/chat/conversations", headers=headers, json={}).json()["id"]
+        path = f"/api/v1/chat/conversations/{conversation}/messages"
+        guide = client.post(path, headers=headers, json={"message": "How do I reset password for MS Teams?"}).json()
+        assert guide["source_used"] == "public_web"
+        assert "verify your identity" in guide["content"]
+        assert guide["ticket_draft"] is None
+        outage = client.post(path, headers=headers, json={"message": "How do I fix ERR_VPN_401?"}).json()
+        assert outage["source_used"] == "degraded"
+        assert "temporarily unavailable" in outage["content"]
+        assert outage["ticket_draft"] is None
+        assert len(search.outbound_queries) == 1
     finally:
         app.dependency_overrides.clear()
 

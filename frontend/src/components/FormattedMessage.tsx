@@ -2,9 +2,21 @@
 
 import type { ReactNode } from "react";
 
+type MessageList =
+  | { kind: "ordered"; start: number; indent: number; items: { text: string; bullets: string[] }[] }
+  | { kind: "unordered"; items: string[] };
+
 function renderInline(text: string, dark: boolean): ReactNode[] {
-  const tokens = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  const tokens = text.split(/(\*\*[^*]+\*\*|`[^`]+`|\[[^\]\n]+\]\(https:\/\/[^\s)]+\))/g);
   return tokens.map((token, idx) => {
+    const link = token.match(/^\[([^\]\n]+)\]\((https:\/\/[^\s)]+)\)$/);
+    if (link) {
+      return (
+        <a key={idx} href={link[2]} target="_blank" rel="noreferrer" className="underline underline-offset-2">
+          {link[1]}
+        </a>
+      );
+    }
     if (token.startsWith("**") && token.endsWith("**") && token.length > 4) {
       return (
         <strong
@@ -42,42 +54,44 @@ export function FormattedMessage({
 }) {
   const lines = content.split(/\r?\n/);
   const blocks: ReactNode[] = [];
-  let listItems: { ordered: boolean; text: string }[] = [];
+  let list: MessageList | undefined;
 
   const textClass = dark ? "text-sm leading-relaxed text-zinc-100" : "text-sm leading-relaxed text-slate-800";
   const headingClass = dark ? "font-semibold text-white pt-1" : "font-semibold text-slate-900 pt-1";
   const listTextClass = dark ? "space-y-1.5 text-sm text-zinc-100" : "space-y-1 text-sm text-slate-800";
 
   function flushList(keyPrefix: string) {
-    if (listItems.length === 0) return;
-    const isOrdered = listItems[0].ordered;
-    const items = listItems;
-    listItems = [];
-    if (isOrdered) {
+    if (!list) return;
+    if (list.kind === "ordered") {
       blocks.push(
-        <ol key={keyPrefix} className={`list-decimal pl-5 ${listTextClass}`}>
-          {items.map((item, i) => (
-            <li key={i}>{renderInline(item.text, dark)}</li>
+        <ol key={keyPrefix} start={list.start} className={`list-decimal pl-5 ${listTextClass}`}>
+          {list.items.map((item, i) => (
+            <li key={i}>
+              {renderInline(item.text, dark)}
+              {item.bullets.length > 0 && (
+                <ul className="mt-1 list-disc space-y-1 pl-5">
+                  {item.bullets.map((bullet, j) => <li key={j}>{renderInline(bullet, dark)}</li>)}
+                </ul>
+              )}
+            </li>
           ))}
         </ol>
       );
     } else {
       blocks.push(
         <ul key={keyPrefix} className={`list-disc pl-5 ${listTextClass}`}>
-          {items.map((item, i) => (
-            <li key={i}>{renderInline(item.text, dark)}</li>
+          {list.items.map((item, i) => (
+            <li key={i}>{renderInline(item, dark)}</li>
           ))}
         </ul>
       );
     }
+    list = undefined;
   }
 
   lines.forEach((rawLine, idx) => {
     const line = rawLine.trim();
-    if (!line) {
-      flushList(`list-${idx}`);
-      return;
-    }
+    if (!line) return;
 
     const headingMatch = line.match(/^#{1,3}\s+(.+)$/);
     if (headingMatch) {
@@ -90,21 +104,28 @@ export function FormattedMessage({
       return;
     }
 
-    const orderedMatch = line.match(/^\d+\.\s+(.+)$/);
+    const indent = rawLine.search(/\S/);
+    const orderedMatch = line.match(/^(\d{1,9})[.)]\s+(.+)$/);
     if (orderedMatch) {
-      if (listItems.length > 0 && !listItems[0].ordered) {
+      if (list?.kind !== "ordered") {
         flushList(`list-${idx}`);
+        list = { kind: "ordered", start: Number(orderedMatch[1]), indent, items: [] };
       }
-      listItems.push({ ordered: true, text: orderedMatch[1] });
+      list.items.push({ text: orderedMatch[2], bullets: [] });
       return;
     }
 
     const bulletMatch = line.match(/^[-*]\s+(.+)$/);
     if (bulletMatch) {
-      if (listItems.length > 0 && listItems[0].ordered) {
-        flushList(`list-${idx}`);
+      if (list?.kind === "ordered" && indent > list.indent) {
+        list.items[list.items.length - 1].bullets.push(bulletMatch[1]);
+        return;
       }
-      listItems.push({ ordered: false, text: bulletMatch[1] });
+      if (list?.kind !== "unordered") {
+        flushList(`list-${idx}`);
+        list = { kind: "unordered", items: [] };
+      }
+      list.items.push(bulletMatch[1]);
       return;
     }
 
