@@ -135,8 +135,9 @@ flowchart LR
   - Claim, assign, post public replies or internal notes, transition ticket status, and view SLA countdowns (`ON_TRACK`, `AT_RISK`, `BREACHED`).
   - Retrieval Diagnostics view inspecting BM25 candidates, Dense candidates, RRF order, CrossEncoder scores, and timings.
 - **Admin Portal (`/admin`)**:
-  - Knowledge Base document upload, reprocess, version tracking, and archive management.
-  - User & RBAC role management (`employee`, `support_agent`, `admin`), live operational Analytics, immutable Audit Logs, and P1–P4 SLA policy configuration.
+  - **System Operational Summary** (Primary DB, optional MongoDB mirror status, live Groq/Gemini/Ollama provider status, Vector Store, and workspace counts).
+  - Knowledge Base document upload, inline Markdown **Docs Editor**, **Mark Reviewed** freshness tracking, department scoping, reprocess, and archive management.
+  - User & RBAC role management (`employee`, `support_agent`, `admin`), **Proactive Issue Detection**, live **RAG Benchmark** (`Recall@5`), immutable Audit Logs, P1–P4 SLA policies, and **Enterprise ITSM & M365 Connectors** (`ServiceNow`, `Jira`, `Microsoft 365`).
 
 ---
 
@@ -277,7 +278,7 @@ docker compose up --build
 
 ## Verification & Evaluation
 
-- **Backend Tests (`23 passed`)**:
+- **Backend Tests (`27 passed`)**:
   ```powershell
   cd backend && .\.venv\Scripts\pytest.exe -v
   ```
