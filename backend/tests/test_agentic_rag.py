@@ -548,6 +548,39 @@ def test_groq_retries_a_rate_limited_demo_with_the_configured_model(monkeypatch)
     assert all(request["max_completion_tokens"] == 1536 for request in requests)
 
 
+def test_groq_vision_uses_the_configured_image_model(monkeypatch) -> None:
+    import json
+
+    import httpx
+
+    from app.agents.llm import MultiModelLLMProvider
+    from app.core.config import get_settings
+
+    requests = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        requests.append(payload)
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ERR_VPN_401"}}]})
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "groq_api_key", "test-key")
+    monkeypatch.setitem(settings.__dict__, "groq_vision_model", "image-model")
+    client = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda **options: client(transport=httpx.MockTransport(handle), **options))
+
+    response = MultiModelLLMProvider(routing_mode="groq").analyze_image(
+        image_bytes=b"example", mime_type="image/png", prompt="Read the code."
+    )
+    assert response.text == "ERR_VPN_401"
+    assert response.model_name == "image-model"
+    assert len(requests) == 1
+    assert requests[0]["messages"][0]["content"] == [
+        {"type": "text", "text": "Read the code."},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,ZXhhbXBsZQ=="}},
+    ]
+
+
 def test_public_search_requires_it_scope(client: TestClient, db_session: Session, tmp_path: Path) -> None:
     class OverbroadPublicRouter(FakeMockLLMProvider):
         def complete(self, **kwargs):

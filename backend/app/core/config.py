@@ -20,14 +20,16 @@ class Settings(BaseSettings):
     pinecone_api_key: str = ""
     pinecone_index_name: str = "enterprise-it-copilot"
     embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
-    embedding_backend: Literal["sentence_transformers", "hash"] = "sentence_transformers"
+    embedding_backend: Literal["sentence_transformers", "fastembed", "hash"] = "sentence_transformers"
     cross_encoder_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+    cross_encoder_backend: Literal["sentence_transformers", "fastembed"] = "sentence_transformers"
     enable_cross_encoder: bool = True
     rrf_k: int = 60
     retrieval_candidate_pool: int = 10
     retrieval_top_k: int = 3
     groq_api_key: str = ""
     groq_fallback_model: str = ""
+    groq_vision_model: str = ""
     groq_max_completion_tokens: int = 0
     llm_base_url: str = "https://api.groq.com/openai/v1"
     llm_model: str = "llama-3.3-70b-versatile"

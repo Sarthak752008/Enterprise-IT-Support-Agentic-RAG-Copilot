@@ -5,7 +5,12 @@ services:
     plan: free
     region: singapore
     rootDir: backend
-    buildCommand: pip install -r requirements-base.txt
+    buildCommand: >-
+      pip install -r requirements-base.txt fastembed==0.9.1 &&
+      python -c "from fastembed import TextEmbedding;
+      from fastembed.rerank.cross_encoder import TextCrossEncoder;
+      TextEmbedding('$EMBEDDING_MODEL', threads=1);
+      TextCrossEncoder('$CROSS_ENCODER_MODEL', threads=1)"
     startCommand: >-
       alembic upgrade head &&
       python -m app.cli seed-admin &&
@@ -23,7 +28,7 @@ services:
       - key: APP_NAME
         value: Enterprise IT Support Copilot Demo
       - key: ALLOW_EMPLOYEE_REGISTRATION
-        value: "false"
+        value: "true"
       - key: COOKIE_SECURE
         value: "true"
       - key: COOKIE_SAMESITE
@@ -45,13 +50,23 @@ services:
       - key: VECTOR_STORE_BACKEND
         value: chroma
       - key: CHROMA_PERSIST_DIR
-        value: /tmp/copilot-chroma
+        value: /tmp/copilot-chroma-onnx
       - key: ANONYMIZED_TELEMETRY
         value: "False"
       - key: EMBEDDING_BACKEND
-        value: hash
+        value: fastembed
+      - key: EMBEDDING_MODEL
+        value: BAAI/bge-small-en-v1.5
+      - key: CROSS_ENCODER_BACKEND
+        value: fastembed
+      - key: CROSS_ENCODER_MODEL
+        value: Xenova/ms-marco-MiniLM-L-6-v2
       - key: ENABLE_CROSS_ENCODER
-        value: "false"
+        value: "true"
+      - key: FASTEMBED_CACHE_PATH
+        value: .fastembed-cache
+      - key: HF_HUB_DISABLE_XET
+        value: "1"
       - key: OMP_NUM_THREADS
         value: "1"
       - key: OPENBLAS_NUM_THREADS
@@ -61,6 +76,8 @@ services:
       - key: LLM_MODEL
         value: openai/gpt-oss-20b
       - key: GROQ_FALLBACK_MODEL
+        value: qwen/qwen3.8-27b
+      - key: GROQ_VISION_MODEL
         value: qwen/qwen3.8-27b
       - key: GROQ_MAX_COMPLETION_TOKENS
         value: "1536"

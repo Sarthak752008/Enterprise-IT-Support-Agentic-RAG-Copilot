@@ -5,8 +5,12 @@ from functools import lru_cache
 import hashlib
 import math
 from threading import Lock
+from typing import TYPE_CHECKING
 
 from app.core.config import get_settings
+
+if TYPE_CHECKING:
+    from fastembed import TextEmbedding
 
 
 # Transformer constructors can share PyTorch's weight-initialization context.
@@ -114,9 +118,44 @@ class DeterministicHashEmbeddingProvider(EmbeddingProvider):
         return self._encode_one(text)
 
 
+class FastEmbedEmbeddingProvider(EmbeddingProvider):
+    """Lazy ONNX embeddings for hosts with a small memory budget."""
+
+    def __init__(self, model_name: str) -> None:
+        self.model_name = model_name
+        self._model: TextEmbedding | None = None
+
+    def _get_model(self) -> "TextEmbedding":
+        if self._model is None:
+            with transformer_load_lock:
+                if self._model is None:
+                    try:
+                        from fastembed import TextEmbedding
+
+                        self._model = TextEmbedding(model_name=self.model_name, threads=1)
+                    except Exception as exc:
+                        raise EmbeddingLoadError(f"Failed to load embedding model '{self.model_name}': {exc}") from exc
+        return self._model
+
+    @property
+    def dimension(self) -> int:
+        return self._get_model().get_embedding_size(self.model_name)
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        if not texts:
+            return []
+        return [vector.tolist() for vector in self._get_model().passage_embed(texts, batch_size=8)]
+
+    def embed_query(self, text: str) -> list[float]:
+        return next(self._get_model().query_embed(text)).tolist()
+
+
 @lru_cache
 def get_default_embedding_provider() -> EmbeddingProvider:
     """Reuse the configured embedding provider for the lifetime of the process."""
-    if get_settings().embedding_backend == "hash":
+    settings = get_settings()
+    if settings.embedding_backend == "hash":
         return DeterministicHashEmbeddingProvider()
+    if settings.embedding_backend == "fastembed":
+        return FastEmbedEmbeddingProvider(settings.embedding_model)
     return SentenceTransformerEmbeddingProvider()

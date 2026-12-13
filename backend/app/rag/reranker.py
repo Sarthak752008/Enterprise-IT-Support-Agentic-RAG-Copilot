@@ -30,6 +30,7 @@ class CrossEncoderReranker:
     def __init__(self, model_name: str | None = None, enabled: bool | None = None) -> None:
         settings = get_settings()
         self.model_name = model_name or settings.cross_encoder_model
+        self._backend = settings.cross_encoder_backend
         self.enabled = settings.enable_cross_encoder if enabled is None else enabled
         self._model: object | None = None
         self._load_error: str | None = None
@@ -47,9 +48,14 @@ class CrossEncoderReranker:
     def _load_model(self) -> None:
         try:
             with transformer_load_lock:
-                from sentence_transformers import CrossEncoder
+                if self._backend == "fastembed":
+                    from fastembed.rerank.cross_encoder import TextCrossEncoder
 
-                self._model = CrossEncoder(self.model_name, device="cpu")
+                    self._model = TextCrossEncoder(model_name=self.model_name, threads=1)
+                else:
+                    from sentence_transformers import CrossEncoder
+
+                    self._model = CrossEncoder(self.model_name, device="cpu")
         except Exception as exc:
             self._load_error = str(exc)
 
@@ -85,7 +91,10 @@ class CrossEncoderReranker:
             queries.extend(clauses)
         passages = [f"{c.document_title}\n{c.section_title}\n{c.content}" for c in candidates]
         pairs = [(search_query, passage) for search_query in queries for passage in passages]
-        scores = model.predict(pairs)  # type: ignore[attr-defined]
+        if self._backend == "fastembed":
+            scores = list(model.rerank_pairs(pairs, batch_size=4))  # type: ignore[attr-defined]
+        else:
+            scores = model.predict(pairs)  # type: ignore[attr-defined]
         num_candidates = len(candidates)
         scored = sorted(
             zip(candidates, scores[:num_candidates]),

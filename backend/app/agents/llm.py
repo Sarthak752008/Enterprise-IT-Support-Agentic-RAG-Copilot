@@ -100,6 +100,7 @@ class GroqCompatibleLLMProvider(LLMProvider):
         self._model = model or settings.llm_model
         self._fallback_model = settings.groq_fallback_model.strip()
         self._max_completion_tokens = settings.groq_max_completion_tokens
+        self.vision_model = settings.groq_vision_model.strip()
         self._timeout = timeout_seconds or settings.llm_timeout_seconds
 
     @property
@@ -109,6 +110,10 @@ class GroqCompatibleLLMProvider(LLMProvider):
     @property
     def model_name(self) -> str:
         return self._model
+
+    @property
+    def vision_configured(self) -> bool:
+        return self.is_configured and bool(self.vision_model)
 
     def complete(
         self,
@@ -131,6 +136,28 @@ class GroqCompatibleLLMProvider(LLMProvider):
         }
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
+        return self._send_completion(payload, fallback_model=self._fallback_model)
+
+    def analyze_image(
+        self, *, image_bytes: bytes, mime_type: str, prompt: str,
+    ) -> LLMResult:
+        if not self.vision_configured:
+            raise LLMProviderError("Groq vision is not configured.")
+
+        image_data = base64.b64encode(image_bytes).decode("ascii")
+        return self._send_completion({
+            "model": self.vision_model,
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt},
+                    {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{image_data}"}},
+                ],
+            }],
+            "temperature": 0.0,
+        })
+
+    def _send_completion(self, payload: dict[str, Any], *, fallback_model: str = "") -> LLMResult:
         if self._max_completion_tokens > 0:
             payload["max_completion_tokens"] = self._max_completion_tokens
 
@@ -140,8 +167,8 @@ class GroqCompatibleLLMProvider(LLMProvider):
         try:
             with httpx.Client(timeout=self._timeout) as client:
                 resp = client.post(endpoint, headers=headers, json=payload)
-                if resp.status_code == 429 and self._fallback_model and self._fallback_model != self._model:
-                    payload["model"] = self._fallback_model
+                if resp.status_code == 429 and fallback_model and fallback_model != payload["model"]:
+                    payload["model"] = fallback_model
                     resp = client.post(endpoint, headers=headers, json=payload)
                 resp.raise_for_status()
                 data = resp.json()
@@ -493,6 +520,11 @@ class MultiModelLLMProvider(LLMProvider):
         vision_order: list[LLMProvider] = (
             [self.ollama, self.gemini] if self.routing_mode == "ollama" else [self.gemini, self.ollama]
         )
+        if self.groq.vision_configured:
+            if self.routing_mode in {"groq", "auto"}:
+                vision_order.insert(0, self.groq)
+            else:
+                vision_order.append(self.groq)
         for provider in vision_order:
             try:
                 return provider.analyze_image(
@@ -520,6 +552,7 @@ def get_multimodel_status() -> dict[str, Any]:
         "groq": {
             "status": "configured" if groq.is_configured else "not_configured",
             "model": settings.llm_model,
+            "vision_model": groq.vision_model if groq.vision_configured else None,
         },
         "gemini": {
             "status": "configured" if gemini.is_configured else "not_configured",

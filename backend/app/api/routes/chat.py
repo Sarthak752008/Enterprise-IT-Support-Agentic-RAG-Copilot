@@ -25,6 +25,7 @@ from app.agents.tavily_client import TavilySearchClient
 from app.api.routes.approvals import compute_approval_hash, serialize_approval
 from app.api.routes.knowledge import get_hybrid_retriever
 from app.auth.dependencies import get_current_user
+from app.core.config import get_settings
 from app.database.session import get_db
 from app.models.approval import ActionApproval
 from app.models.conversation import ChatMessage, Conversation
@@ -369,7 +370,8 @@ async def get_chat_status(
     """Report which model, vision, and public web search integrations are configured."""
     providers = get_multimodel_status()
     multimodal_ready = (
-        providers["gemini"]["status"] == "configured"
+        bool(providers["groq"]["vision_model"])
+        or providers["gemini"]["status"] == "configured"
         or providers["ollama"]["vision_model"] in providers["ollama"]["available_models"]
         or any(
             m.startswith(providers["ollama"]["vision_model"].split(":")[0])
@@ -740,11 +742,13 @@ async def analyze_screenshot_message(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Unsupported image type. Upload PNG, JPG, JPEG, or WEBP.",
         )
-    image_bytes = await file.read()
-    if not image_bytes or len(image_bytes) > 10 * 1024 * 1024:
+    max_image_mb = min(10, get_settings().max_upload_size_mb)
+    max_image_bytes = max_image_mb * 1024 * 1024
+    image_bytes = await file.read(max_image_bytes + 1)
+    if not image_bytes or len(image_bytes) > max_image_bytes:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Image must be non-empty and under 10 MB.",
+            detail=f"Image must be non-empty and no larger than {max_image_mb} MB.",
         )
 
     if isinstance(llm, MultiModelLLMProvider) and model_preference in {"auto", "groq", "gemini", "ollama"}:
