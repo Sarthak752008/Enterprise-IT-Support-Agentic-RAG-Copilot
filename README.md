@@ -114,8 +114,11 @@ flowchart LR
 
 ## Features & Functionality
 
-### 1. Private-Knowledge-First Agentic RAG
-- **13-Node LangGraph Orchestrator**: Typed state, persistent checkpointing, bounded retries (max 2 rewrites), and safe degraded mode when `GROQ_API_KEY` is unconfigured.
+### 1. Private-Knowledge-First Agentic RAG & Multi-Model AI
+- **13-Node LangGraph Orchestrator**: Typed state, persistent checkpointing, fast-path greeting & keyword triage, bounded retries (max 2 rewrites), and safe degraded mode when no LLM is configured.
+- **Multi-Model Router (`Groq` · `Gemini` · `Local Ollama`)**: Configurable per-turn model selector (`Auto`, `Groq Cloud`, `Gemini 3.5 Flash Lite`, `Local Ollama (Private)`) with automatic fallback and a thread-safe TTL `ResponseCache` invalidated on KB updates.
+- **Multimodal Error Screenshot Diagnosis**: Upload `.png`, `.jpg`, `.jpeg`, or `.webp` error screenshots in AI Support (`POST /api/v1/chat/conversations/{id}/analyze-image`) to extract error codes via Gemini Vision / Ollama and run Agentic RAG + Approval Gate.
+- **Diagnostic Approval Gate**: Simulated IT remediation tools (`reset_vpn_client_profile`, `reset_printer_spooler_queue`, `restart_application_service`, `request_access_entitlement_sync`) gated behind SHA-256 hash verification, 15-minute expiry, and post-action probes.
 - **Hybrid Search + Reranking**: Combines exact keyword search (`rank-bm25`) with semantic dense search (`sentence-transformers/all-MiniLM-L6-v2`) via **Reciprocal Rank Fusion (RRF)** and optional **CrossEncoder** reranking (`cross-encoder/ms-marco-MiniLM-L-6-v2`).
 - **Sanitized Tavily Web Fallback**: Strips emails, IPs, internal hostnames, and tokens before querying public web sources, and never sends private company queries to external search.
 - **Interactive Citations & Verification**: Clickable source chips expand section/page/version details; answers are verified against retrieved context.
