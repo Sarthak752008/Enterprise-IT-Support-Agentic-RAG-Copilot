@@ -190,33 +190,44 @@ class GeminiLLMProvider(LLMProvider):
     def _post_generate(self, payload: dict[str, Any]) -> LLMResult:
         if not self.is_configured:
             raise LLMProviderError("Gemini provider is not configured (GEMINI_API_KEY is missing).")
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{self._model}:generateContent"
-        try:
-            with httpx.Client(timeout=self._timeout) as client:
-                resp = client.post(url, params={"key": self._api_key}, json=payload)
-                resp.raise_for_status()
-                data = resp.json()
-        except httpx.TimeoutException as exc:
-            raise LLMProviderError("Gemini provider request timed out.") from exc
-        except httpx.HTTPStatusError as exc:
-            raise LLMProviderError(f"Gemini provider returned HTTP {exc.response.status_code}.") from exc
-        except Exception as exc:
-            raise LLMProviderError(f"Gemini provider request failed: {exc}") from exc
+        fallback_models = [self._model, "gemini-3-flash-preview", "gemini-flash-latest"]
+        models_to_try = list(dict.fromkeys(m for m in fallback_models if m))
+        last_error: LLMProviderError | None = None
+        for model_id in models_to_try:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent"
+            try:
+                with httpx.Client(timeout=self._timeout) as client:
+                    resp = client.post(url, params={"key": self._api_key}, json=payload)
+                    if resp.status_code in {404, 429}:
+                        last_error = LLMProviderError(f"Gemini model {model_id} returned HTTP {resp.status_code}.")
+                        continue
+                    resp.raise_for_status()
+                    data = resp.json()
+            except httpx.TimeoutException:
+                last_error = LLMProviderError("Gemini provider request timed out.")
+                continue
+            except httpx.HTTPStatusError as exc:
+                raise LLMProviderError(f"Gemini provider returned HTTP {exc.response.status_code}.") from exc
+            except Exception as exc:
+                raise LLMProviderError(f"Gemini provider request failed: {exc}") from exc
 
-        candidates = data.get("candidates") or []
-        if not candidates:
-            raise LLMProviderError("Gemini provider returned no candidates.")
-        parts = candidates[0].get("content", {}).get("parts") or []
-        text = "".join(str(p.get("text", "")) for p in parts if "text" in p).strip()
-        if not text:
-            raise LLMProviderError("Gemini provider returned empty text.")
-        usage = data.get("usageMetadata") or {}
-        return LLMResult(
-            text=text,
-            model_name=f"gemini/{self._model}",
-            prompt_tokens=usage.get("promptTokenCount"),
-            completion_tokens=usage.get("candidatesTokenCount"),
-        )
+            candidates = data.get("candidates") or []
+            if not candidates:
+                last_error = LLMProviderError("Gemini provider returned no candidates.")
+                continue
+            parts = candidates[0].get("content", {}).get("parts") or []
+            text = "".join(str(p.get("text", "")) for p in parts if "text" in p).strip()
+            if not text:
+                last_error = LLMProviderError("Gemini provider returned empty text.")
+                continue
+            usage = data.get("usageMetadata") or {}
+            return LLMResult(
+                text=text,
+                model_name=f"gemini/{model_id}",
+                prompt_tokens=usage.get("promptTokenCount"),
+                completion_tokens=usage.get("candidatesTokenCount"),
+            )
+        raise last_error or LLMProviderError("All Gemini fallback models failed.")
 
     def complete(
         self,
