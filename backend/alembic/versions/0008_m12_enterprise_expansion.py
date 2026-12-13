@@ -28,7 +28,7 @@ def upgrade() -> None:
         sa.Column("id", sa.String(length=36), nullable=False),
         sa.Column("organization_id", sa.String(length=36), nullable=False),
         sa.Column("provider", sa.String(length=32), nullable=False),
-        sa.Column("enabled", sa.Boolean(), nullable=False, server_default=sa.text("0")),
+        sa.Column("enabled", sa.Boolean(), nullable=False, server_default=sa.false()),
         sa.Column("webhook_url", sa.String(length=500), nullable=False, server_default=""),
         sa.Column("project_or_queue", sa.String(length=120), nullable=False, server_default="IT-DESK"),
         sa.Column("last_sync_status", sa.String(length=64), nullable=False, server_default="never"),

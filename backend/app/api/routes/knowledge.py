@@ -27,7 +27,7 @@ from app.rag.ingestion import (
 )
 from app.rag.retriever import HybridRetriever
 from app.services.audit_service import record_audit_event
-from app.services.storage import LocalFileStorage
+from app.services.storage import get_file_storage
 from app.schemas.knowledge import (
     CreateDocRequest,
     DiagnosticCandidateOut,
@@ -248,7 +248,7 @@ async def get_document_content(
     editable = doc.file_type in {"md", "txt"} and doc.conversation_id is None
     if doc.file_type in {"md", "txt"}:
         try:
-            raw = LocalFileStorage().read(doc.storage_key)
+            raw = get_file_storage(db, doc.storage_key).read(doc.storage_key)
             text = raw.decode("utf-8", errors="replace")
         except Exception:
             text = ""
@@ -343,7 +343,7 @@ async def download_document(
         )
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
 
-    raw_bytes = LocalFileStorage().read(doc.storage_key)
+    raw_bytes = get_file_storage(db, doc.storage_key).read(doc.storage_key)
     safe_name = doc.original_filename.replace('"', "")
     return Response(
         content=raw_bytes,

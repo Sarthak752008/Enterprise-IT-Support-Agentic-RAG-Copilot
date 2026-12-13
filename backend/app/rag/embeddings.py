@@ -85,7 +85,7 @@ class SentenceTransformerEmbeddingProvider(EmbeddingProvider):
 
 
 class DeterministicHashEmbeddingProvider(EmbeddingProvider):
-    """Fast deterministic bag-of-n-grams embedding provider for offline unit tests."""
+    """Fast deterministic token embeddings for offline tests and low-memory demos."""
 
     def __init__(self, dim: int = 128) -> None:
         self._dim = dim
@@ -115,6 +115,8 @@ class DeterministicHashEmbeddingProvider(EmbeddingProvider):
 
 
 @lru_cache
-def get_default_embedding_provider() -> SentenceTransformerEmbeddingProvider:
-    """Return process-wide cached SentenceTransformer provider so weights load once."""
+def get_default_embedding_provider() -> EmbeddingProvider:
+    """Reuse the configured embedding provider for the lifetime of the process."""
+    if get_settings().embedding_backend == "hash":
+        return DeterministicHashEmbeddingProvider()
     return SentenceTransformerEmbeddingProvider()

@@ -81,6 +81,7 @@ class ChromaVectorStore(VectorStore):
         self._collection = self._client.get_or_create_collection(
             name=collection_name,
             metadata={"hnsw:space": "cosine"},
+            embedding_function=None,
         )
 
     def _check_dimension(self, expected_dim: int) -> None:

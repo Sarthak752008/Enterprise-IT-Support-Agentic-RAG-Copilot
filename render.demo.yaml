@@ -1,0 +1,70 @@
+services:
+  - name: enterprise-it-copilot-demo-api
+    type: web
+    runtime: python
+    plan: free
+    region: singapore
+    rootDir: backend
+    buildCommand: pip install -r requirements-base.txt
+    startCommand: >-
+      alembic upgrade head &&
+      python -m app.cli seed-admin &&
+      python -m app.cli seed-demo-docs &&
+      python -m app.cli reindex-kb &&
+      exec uvicorn app.main:app --host 0.0.0.0 --port "$PORT"
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.11.18"
+      - key: APP_ENV
+        value: production
+      - key: FRONTEND_URL
+        value: https://enterprise-it-support-copilot.vercel.app
+      - key: APP_NAME
+        value: Enterprise IT Support Copilot Demo
+      - key: ALLOW_EMPLOYEE_REGISTRATION
+        value: "false"
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: COOKIE_SAMESITE
+        value: lax
+      - key: JWT_SECRET_KEY
+        generateValue: true
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: DATABASE_URL
+        fromDatabase:
+          name: enterprise-it-copilot-demo-db
+          property: connectionString
+      - key: UPLOAD_STORAGE_BACKEND
+        value: database
+      - key: MAX_UPLOAD_SIZE_MB
+        value: "3"
+      - key: VECTOR_STORE_BACKEND
+        value: chroma
+      - key: CHROMA_PERSIST_DIR
+        value: /tmp/copilot-chroma
+      - key: ANONYMIZED_TELEMETRY
+        value: "False"
+      - key: EMBEDDING_BACKEND
+        value: hash
+      - key: ENABLE_CROSS_ENCODER
+        value: "false"
+      - key: OMP_NUM_THREADS
+        value: "1"
+      - key: OPENBLAS_NUM_THREADS
+        value: "1"
+      - key: LLM_ROUTING_MODE
+        value: groq
+      - key: LLM_MODEL
+        value: openai/gpt-oss-20b
+      - key: GROQ_API_KEY
+        sync: false
+
+databases:
+  - name: enterprise-it-copilot-demo-db
+    plan: free
+    region: singapore
+    postgresMajorVersion: "16"

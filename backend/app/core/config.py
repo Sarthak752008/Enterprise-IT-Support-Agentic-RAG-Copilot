@@ -2,6 +2,8 @@
 
 from functools import lru_cache
 from typing import Literal
+
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -18,6 +20,7 @@ class Settings(BaseSettings):
     pinecone_api_key: str = ""
     pinecone_index_name: str = "enterprise-it-copilot"
     embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
+    embedding_backend: Literal["sentence_transformers", "hash"] = "sentence_transformers"
     cross_encoder_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
     enable_cross_encoder: bool = True
     rrf_k: int = 60
@@ -35,6 +38,7 @@ class Settings(BaseSettings):
     llm_timeout_seconds: int = 30
     tavily_api_key: str = ""
     max_kb_rewrite_retries: int = 2
+    upload_storage_backend: Literal["local", "database"] = "local"
     upload_storage_dir: str = "./data/uploads"
     max_upload_size_mb: int = 10
     chunk_size: int = 800
@@ -75,6 +79,14 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
     )
+
+    @field_validator("database_url")
+    @classmethod
+    def use_postgres_driver(cls, value: str) -> str:
+        for prefix in ("postgresql://", "postgres://"):
+            if value.startswith(prefix):
+                return f"postgresql+psycopg://{value.removeprefix(prefix)}"
+        return value
 
 
 @lru_cache

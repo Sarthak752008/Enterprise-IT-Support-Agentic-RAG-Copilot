@@ -78,6 +78,31 @@ def _make_blank_pdf_bytes() -> bytes:
     return buf.getvalue()
 
 
+def test_database_upload_storage_survives_a_new_local_directory(
+    client: TestClient, db_session: Session, tmp_path: Path, monkeypatch,
+) -> None:
+    settings = get_settings()
+    monkeypatch.setitem(settings.__dict__, "upload_storage_backend", "database")
+    monkeypatch.setattr(settings, "upload_storage_dir", str(tmp_path / "first"))
+    monkeypatch.setattr(settings, "chroma_persist_dir", str(tmp_path / "chroma"))
+    _setup_users(db_session)
+    headers = _login(client, "admin@alpha-kb.com")
+    original = b"# Demo printer guide\nCheck the work printer queue."
+    upload = client.post(
+        "/api/v1/knowledge/documents",
+        headers=headers,
+        data={"title": "Demo printer guide"},
+        files={"file": ("demo-printer.md", original, "text/markdown")},
+    )
+    assert upload.status_code == 201
+    document_id = upload.json()["document"]["id"]
+    monkeypatch.setattr(settings, "upload_storage_dir", str(tmp_path / "second"))
+    path = f"/api/v1/knowledge/documents/{document_id}"
+    assert client.get(f"{path}/content", headers=headers).json()["content"] == original.decode()
+    assert client.get(f"{path}/download", headers=headers).content == original
+    assert client.post(f"{path}/reprocess", headers=headers).json()["document"]["version"] == 2
+
+
 def test_upload_md_docx_dedup_reprocess_archive_and_acl(
     client: TestClient,
     db_session: Session,

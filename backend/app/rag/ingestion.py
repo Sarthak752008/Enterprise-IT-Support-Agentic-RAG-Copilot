@@ -19,7 +19,7 @@ from app.models.user import UserRole
 from app.rag.chunking import chunk_sections
 from app.rag.index_adapter import ActiveVectorIndexAdapter, VectorIndexAdapter
 from app.rag.parsers import DocumentParseError, parse_document_bytes
-from app.services.storage import LocalFileStorage, StorageBackend
+from app.services.storage import StorageBackend, get_file_storage
 
 
 def _default_allowed_roles(access_scope: AccessScope, allowed_roles: list[str] | None) -> list[str]:
@@ -91,7 +91,7 @@ def ingest_uploaded_document(
             db.commit()
         return existing, latest_job, True
 
-    storage = storage or LocalFileStorage()
+    storage = storage or get_file_storage(db)
     index_adapter = index_adapter or ActiveVectorIndexAdapter()
 
     # Validate file extension/MIME before storing
@@ -201,7 +201,7 @@ def reprocess_document(
 ) -> tuple[Document, IngestionJob]:
     """Re-parse and re-chunk an existing document, incrementing its version safely."""
     settings = get_settings()
-    storage = storage or LocalFileStorage()
+    storage = storage or get_file_storage(db, doc.storage_key)
     index_adapter = index_adapter or ActiveVectorIndexAdapter()
 
     raw_bytes = storage.read(doc.storage_key)
@@ -304,7 +304,7 @@ def update_document_content(
 ) -> tuple[Document, IngestionJob]:
     """Update a text/markdown document's title & content from the Docs Editor, creating a new version."""
     settings = get_settings()
-    storage = storage or LocalFileStorage()
+    storage = storage or get_file_storage(db)
     index_adapter = index_adapter or ActiveVectorIndexAdapter()
 
     raw_bytes = content_text.encode("utf-8")
