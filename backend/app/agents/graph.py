@@ -161,6 +161,47 @@ def build_copilot_graph(
             }
 
         ql = question.lower()
+        # P1 Security / Safety Emergency auto-escalation
+        if any(
+            k in ql
+            for k in (
+                "ransomware",
+                "phishing",
+                "malware",
+                "account takeover",
+                "hacked",
+                "stolen laptop",
+                "lost device",
+                "data breach",
+                "suspicious sign-in",
+            )
+        ):
+            return {
+                "issue_category": "Security",
+                "issue_priority": "P1",
+                "workflow_trace": _append_trace(state, "classify_issue", t0, "Emergency triage: Security (P1)"),
+            }
+
+        # P2 No-Access / Boot Blocker auto-escalation
+        if any(
+            k in ql
+            for k in (
+                "won't boot",
+                "not starting",
+                "blue screen",
+                "bsod",
+                "bitlocker",
+                "locked out",
+                "no access",
+            )
+        ):
+            cat = "Identity & MFA" if any(k in ql for k in ("locked out", "no access")) else "Hardware"
+            return {
+                "issue_category": cat,
+                "issue_priority": "P2",
+                "workflow_trace": _append_trace(state, "classify_issue", t0, f"Blocker triage: {cat} (P2)"),
+            }
+
         fast_cat: str | None = None
         if any(k in ql for k in ("vpn", "wi-fi", "wifi", "network", "err_vpn")):
             fast_cat = "Network & VPN"
@@ -173,7 +214,7 @@ def build_copilot_graph(
         elif any(k in ql for k in ("teams", "software", "install", "license", "app")):
             fast_cat = "Software"
 
-        if fast_cat is not None and not any(k in ql for k in ("stolen", "lost device", "breach", "outage for everyone")):
+        if fast_cat is not None and not any(k in ql for k in ("outage for everyone",)):
             return {
                 "issue_category": fast_cat,
                 "issue_priority": "P3",
