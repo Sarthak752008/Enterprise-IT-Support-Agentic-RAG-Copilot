@@ -19,7 +19,7 @@ services:
       - key: APP_ENV
         value: production
       - key: FRONTEND_URL
-        value: https://enterprise-it-support-copilot.vercel.app
+        value: https://enterprise-it-support-copilot-six.vercel.app
       - key: APP_NAME
         value: Enterprise IT Support Copilot Demo
       - key: ALLOW_EMPLOYEE_REGISTRATION
