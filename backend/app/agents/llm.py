@@ -98,6 +98,8 @@ class GroqCompatibleLLMProvider(LLMProvider):
         self._api_key = api_key if api_key is not None else settings.groq_api_key
         self._base_url = (base_url or settings.llm_base_url).rstrip("/")
         self._model = model or settings.llm_model
+        self._fallback_model = settings.groq_fallback_model.strip()
+        self._max_completion_tokens = settings.groq_max_completion_tokens
         self._timeout = timeout_seconds or settings.llm_timeout_seconds
 
     @property
@@ -129,17 +131,18 @@ class GroqCompatibleLLMProvider(LLMProvider):
         }
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
+        if self._max_completion_tokens > 0:
+            payload["max_completion_tokens"] = self._max_completion_tokens
+
+        endpoint = f"{self._base_url}/chat/completions"
+        headers = {"Authorization": f"Bearer {self._api_key}", "Content-Type": "application/json"}
 
         try:
             with httpx.Client(timeout=self._timeout) as client:
-                resp = client.post(
-                    f"{self._base_url}/chat/completions",
-                    headers={
-                        "Authorization": f"Bearer {self._api_key}",
-                        "Content-Type": "application/json",
-                    },
-                    json=payload,
-                )
+                resp = client.post(endpoint, headers=headers, json=payload)
+                if resp.status_code == 429 and self._fallback_model and self._fallback_model != self._model:
+                    payload["model"] = self._fallback_model
+                    resp = client.post(endpoint, headers=headers, json=payload)
                 resp.raise_for_status()
                 data = resp.json()
         except httpx.TimeoutException as exc:
@@ -158,7 +161,7 @@ class GroqCompatibleLLMProvider(LLMProvider):
         usage = data.get("usage") or {}
         return LLMResult(
             text=content,
-            model_name=str(data.get("model", self._model)),
+            model_name=str(data.get("model", payload["model"])),
             prompt_tokens=usage.get("prompt_tokens"),
             completion_tokens=usage.get("completion_tokens"),
         )

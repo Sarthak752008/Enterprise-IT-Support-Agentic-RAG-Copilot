@@ -27,6 +27,8 @@ class Settings(BaseSettings):
     retrieval_candidate_pool: int = 10
     retrieval_top_k: int = 3
     groq_api_key: str = ""
+    groq_fallback_model: str = ""
+    groq_max_completion_tokens: int = 0
     llm_base_url: str = "https://api.groq.com/openai/v1"
     llm_model: str = "llama-3.3-70b-versatile"
     gemini_api_key: str = ""

@@ -517,6 +517,37 @@ def test_agentic_rag_routes_tavily_safety_retry_and_isolation(
         app.dependency_overrides.clear()
 
 
+def test_groq_retries_a_rate_limited_demo_with_the_configured_model(monkeypatch) -> None:
+    import json
+
+    import httpx
+
+    from app.agents.llm import GroqCompatibleLLMProvider
+    from app.core.config import get_settings
+
+    requests = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        requests.append(payload)
+        if payload["model"] == "primary-model":
+            return httpx.Response(429, json={"error": {"code": "rate_limit_exceeded"}})
+        return httpx.Response(200, json={"choices": [{"message": {"content": "Backup response"}}]})
+
+    settings = get_settings()
+    monkeypatch.setitem(settings.__dict__, "groq_fallback_model", "backup-model")
+    monkeypatch.setitem(settings.__dict__, "groq_max_completion_tokens", 1536)
+    client = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda **options: client(transport=httpx.MockTransport(handle), **options))
+    provider = GroqCompatibleLLMProvider(api_key="test-key", model="primary-model")
+
+    answer = provider.complete(system_prompt="Respond to users.", user_prompt="Hello")
+    assert answer.text == "Backup response"
+    assert answer.model_name == "backup-model"
+    assert [request["model"] for request in requests] == ["primary-model", "backup-model"]
+    assert all(request["max_completion_tokens"] == 1536 for request in requests)
+
+
 def test_public_search_requires_it_scope(client: TestClient, db_session: Session, tmp_path: Path) -> None:
     class OverbroadPublicRouter(FakeMockLLMProvider):
         def complete(self, **kwargs):

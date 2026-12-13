@@ -60,6 +60,10 @@ services:
         value: groq
       - key: LLM_MODEL
         value: openai/gpt-oss-20b
+      - key: GROQ_FALLBACK_MODEL
+        value: qwen/qwen3.8-27b
+      - key: GROQ_MAX_COMPLETION_TOKENS
+        value: "1536"
       - key: GROQ_API_KEY
         sync: false
 
