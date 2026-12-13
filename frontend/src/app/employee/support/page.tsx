@@ -76,6 +76,8 @@ function redactSensitivePreview(text: string): string {
   );
   out = out.replace(/\b(gsk_[A-Za-z0-9]{12,}|sk-[A-Za-z0-9_-]{16,})\b/g, "[REDACTED_KEY]");
   out = out.replace(/\bBearer\s+[A-Za-z0-9._-]{16,}\b/gi, "Bearer [REDACTED]");
+  out = out.replace(/\b(?:\d{4}[ -]?){3}\d{1,4}\b/g, "[REDACTED_CARD]");
+  out = out.replace(/\b\d{3}-\d{2}-\d{4}\b/g, "[REDACTED_SSN]");
   return out;
 }
 
