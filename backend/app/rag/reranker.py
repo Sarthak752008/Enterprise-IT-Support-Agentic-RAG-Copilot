@@ -13,6 +13,24 @@ _COORDINATED_REQUEST = re.compile(
     r"\s+and\s+(?=(?:(?:i|we)\s+)?(?:need to|want to|have to|cannot|can't|how do|how can|what should)\b)",
     re.I,
 )
+_QUANTIZED_MINILM = "Xenova/ms-marco-MiniLM-L-6-v2-quantized"
+
+
+def load_fastembed_cross_encoder(model_name: str):
+    """Load an ONNX reranker with limited CPU memory retention."""
+    from fastembed.common.model_description import ModelSource
+    from fastembed.rerank.cross_encoder import TextCrossEncoder
+
+    if model_name == _QUANTIZED_MINILM and not any(
+        entry["model"] == model_name for entry in TextCrossEncoder.list_supported_models()
+    ):
+        TextCrossEncoder.add_custom_model(
+            model=model_name,
+            sources=ModelSource(hf="Xenova/ms-marco-MiniLM-L-6-v2"),
+            model_file="onnx/model_quantized.onnx",
+            license="apache-2.0",
+        )
+    return TextCrossEncoder(model_name=model_name, threads=1, enable_cpu_mem_arena=False)
 
 
 @dataclass
@@ -49,9 +67,7 @@ class CrossEncoderReranker:
         try:
             with transformer_load_lock:
                 if self._backend == "fastembed":
-                    from fastembed.rerank.cross_encoder import TextCrossEncoder
-
-                    self._model = TextCrossEncoder(model_name=self.model_name, threads=1)
+                    self._model = load_fastembed_cross_encoder(self.model_name)
                 else:
                     from sentence_transformers import CrossEncoder
 
@@ -92,7 +108,7 @@ class CrossEncoderReranker:
         passages = [f"{c.document_title}\n{c.section_title}\n{c.content}" for c in candidates]
         pairs = [(search_query, passage) for search_query in queries for passage in passages]
         if self._backend == "fastembed":
-            scores = list(model.rerank_pairs(pairs, batch_size=4))  # type: ignore[attr-defined]
+            scores = list(model.rerank_pairs(pairs, batch_size=2))  # type: ignore[attr-defined]
         else:
             scores = model.predict(pairs)  # type: ignore[attr-defined]
         num_candidates = len(candidates)

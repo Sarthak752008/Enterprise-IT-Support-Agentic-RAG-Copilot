@@ -78,7 +78,10 @@ async function parseErrorDetail(response: Response): Promise<string> {
       if (first?.msg) return first.msg;
     }
   } catch {
-    // Fallback to HTTP status text
+    // Gateway errors can contain an HTML page instead of an API error.
+  }
+  if ([502, 503, 504].includes(response.status)) {
+    return "The demo server is temporarily unavailable. Wait a moment, then try again.";
   }
   return response.statusText || "Request failed";
 }

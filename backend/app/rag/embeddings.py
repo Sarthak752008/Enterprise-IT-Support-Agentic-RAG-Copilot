@@ -132,7 +132,7 @@ class FastEmbedEmbeddingProvider(EmbeddingProvider):
                     try:
                         from fastembed import TextEmbedding
 
-                        self._model = TextEmbedding(model_name=self.model_name, threads=1)
+                        self._model = TextEmbedding(model_name=self.model_name, threads=1, enable_cpu_mem_arena=False)
                     except Exception as exc:
                         raise EmbeddingLoadError(f"Failed to load embedding model '{self.model_name}': {exc}") from exc
         return self._model
@@ -144,7 +144,7 @@ class FastEmbedEmbeddingProvider(EmbeddingProvider):
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
         if not texts:
             return []
-        return [vector.tolist() for vector in self._get_model().passage_embed(texts, batch_size=8)]
+        return [vector.tolist() for vector in self._get_model().passage_embed(texts, batch_size=4)]
 
     def embed_query(self, text: str) -> list[float]:
         return next(self._get_model().query_embed(text)).tolist()

@@ -8,9 +8,9 @@ services:
     buildCommand: >-
       pip install -r requirements-base.txt fastembed==0.9.1 &&
       python -c "from fastembed import TextEmbedding;
-      from fastembed.rerank.cross_encoder import TextCrossEncoder;
-      TextEmbedding('$EMBEDDING_MODEL', threads=1);
-      TextCrossEncoder('$CROSS_ENCODER_MODEL', threads=1)"
+      from app.rag.reranker import load_fastembed_cross_encoder;
+      TextEmbedding('$EMBEDDING_MODEL', threads=1, enable_cpu_mem_arena=False);
+      load_fastembed_cross_encoder('$CROSS_ENCODER_MODEL')"
     startCommand: >-
       alembic upgrade head &&
       python -m app.cli seed-admin &&
@@ -60,7 +60,7 @@ services:
       - key: CROSS_ENCODER_BACKEND
         value: fastembed
       - key: CROSS_ENCODER_MODEL
-        value: Xenova/ms-marco-MiniLM-L-6-v2
+        value: Xenova/ms-marco-MiniLM-L-6-v2-quantized
       - key: ENABLE_CROSS_ENCODER
         value: "true"
       - key: FASTEMBED_CACHE_PATH
