@@ -6,6 +6,7 @@ import re
 import time
 from typing import Any
 
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 from sqlalchemy.orm import Session
@@ -15,6 +16,7 @@ from app.agents.public_web import PublicWebSearchClient
 from app.agents.state import CopilotState
 from app.agents.tavily_client import TavilySearchClient
 from app.core.config import get_settings
+from app.core.redaction import redact_sensitive_secrets
 from app.models.ticket import Ticket, TicketStatus
 from app.rag.retriever import HybridRetriever
 
@@ -79,6 +81,15 @@ _DEVICE_LOSS = re.compile(
 )
 _TICKET_NUMBER = re.compile(r"\bIT-\d{6,}\b", re.I)
 _MY_TICKETS = re.compile(r"\b(?:status\b.{0,40}\btickets?|(?:list|show|view|check) (?:me )?my\b.{0,28}\btickets?)\b", re.I)
+_FOLLOW_UP_QUERY = re.compile(
+    r"\b(?:that (?:same |last |previous )?(?:error|issue|step|problem)|"
+    r"the (?:same|previous|last) (?:error|issue|step|problem)|same (?:one|device)|"
+    r"still (?:fails|doesn't work|isn't working)|try that|what (?:next|about (?:it|that))|"
+    r"did i|have i|was i|i asked|i faced|i mentioned|earlier|before|previously|last time|"
+    r"which error|what error|my error)\b|"
+    r"^\s*(?:how long\b|and\b|what if (?:it|that)\b|how (?:do|can) i (?:fix|do) (?:it|that)\b)",
+    re.I,
+)
 _URGENT_DEVICE_GUIDANCE = (
     "**Contact your IT Security Desk immediately** through your organization's urgent reporting channel. "
     "Report the lost or stolen work device as a **P1 security incident**."
@@ -147,6 +158,31 @@ def _append_trace(
     return trace
 
 
+def _redact_checkpoint_text(text: str) -> str:
+    return redact_sensitive_secrets(text)[0]
+
+
+def _append_history(state: CopilotState, answer: str) -> list[dict[str, str]]:
+    history = [
+        {"role": str(item.get("role", "user")), "content": _redact_checkpoint_text(str(item.get("content", "")))[:400]}
+        for item in (state.get("conversation_history") or [])
+        if isinstance(item, dict) and item.get("content")
+    ]
+    q = _redact_checkpoint_text((state.get("original_question") or "").strip())[:400]
+    a = _redact_checkpoint_text((answer or "").strip())[:400]
+    if q:
+        history.append({"role": "user", "content": q})
+    if a:
+        history.append({"role": "assistant", "content": a})
+    return history[-12:]
+
+
+def _safe_str_list(value: object, limit: int = 4) -> tuple[list[str], bool]:
+    if not isinstance(value, list) or not all(isinstance(reason, str) for reason in value):
+        return [], True
+    return [_redact_checkpoint_text(reason.strip())[:300] for reason in value if reason.strip()][:limit], False
+
+
 def _emit(cb: ProgressCallback | None, stage: str, message: str) -> None:
     if cb is not None:
         cb(stage, message)
@@ -158,7 +194,7 @@ def build_copilot_graph(
     retriever: HybridRetriever,
     llm: LLMProvider | None = None,
     tavily: TavilySearchClient | None = None,
-    checkpointer: MemorySaver | None = None,
+    checkpointer: BaseCheckpointSaver | None = None,
     progress_cb: ProgressCallback | None = None,
 ) -> Any:
     """Compile the stateful LangGraph Agentic RAG workflow."""
@@ -174,21 +210,80 @@ def build_copilot_graph(
     def validate_and_load_context(state: CopilotState) -> CopilotState:
         t0 = time.perf_counter()
         _emit(progress_cb, "validating", "Validating session and organization scope")
-        question = (state.get("original_question") or "").strip()
+        question = _redact_checkpoint_text((state.get("original_question") or "").strip())
+        # Explicitly reset per-turn fields so checkpointed state never leaks stale turn data.
+        reset_turn: CopilotState = {
+            "original_question": question,
+            "resolved_question": "",
+            "normalized_query": "",
+            "retrieval_queries": [],
+            "intent": "",
+            "issue_category": "General IT",
+            "issue_priority": "P3",
+            "is_public_current_query": False,
+            "is_public_guidance_query": False,
+            "public_subject": "",
+            "retrieval_attempts": 0,
+            "retrieved_chunks": [],
+            "kb_evidence_grade": "",
+            "kb_grade_reason": "",
+            "kb_grader_unavailable": False,
+            "web_results": [],
+            "web_evidence_grade": "",
+            "web_grade_reason": "",
+            "web_search_unavailable": False,
+            "answer": "",
+            "citations": [],
+            "verification_status": "",
+            "verification_reasons": [],
+            "source_used": "",
+            "needs_clarification": False,
+            "suggested_next_step": "",
+            "ticket_draft": None,
+            "error_code": None,
+            "model_name": None,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "workflow_trace": [],
+        }
         if not state.get("organization_id") or not state.get("user_id") or not question:
             return {
+                **reset_turn,
                 "error_code": "INVALID_CONTEXT",
                 "answer": "Unable to process request due to missing session context.",
                 "source_used": "insufficient_evidence",
                 "verification_status": "insufficient",
-                "workflow_trace": _append_trace(state, "validate_and_load_context", t0, "Invalid context"),
+                "workflow_trace": [
+                    {
+                        "node": "validate_and_load_context",
+                        "duration_ms": round((time.perf_counter() - t0) * 1000, 2),
+                        "summary": "Invalid context",
+                    }
+                ],
             }
+
+        prev_q = _redact_checkpoint_text((state.get("previous_question") or "").strip())
+        if not prev_q and _FOLLOW_UP_QUERY.search(question):
+            history = state.get("conversation_history") or []
+            prior_users = [
+                _redact_checkpoint_text(str(item.get("content", "")))[:400]
+                for item in history
+                if isinstance(item, dict) and item.get("role") == "user" and item.get("content")
+            ]
+            if prior_users:
+                prev_q = "\n".join(prior_users[-3:])
+
         return {
+            **reset_turn,
+            "previous_question": prev_q,
             "normalized_query": re.sub(r"\s+", " ", question),
-            "retrieval_attempts": 0,
-            "workflow_trace": _append_trace(
-                state, "validate_and_load_context", t0, f"Validated org={state['organization_id']}"
-            ),
+            "workflow_trace": [
+                {
+                    "node": "validate_and_load_context",
+                    "duration_ms": round((time.perf_counter() - t0) * 1000, 2),
+                    "summary": f"Validated org={state['organization_id']}",
+                }
+            ],
         }
 
     def route_intent(state: CopilotState) -> CopilotState:
@@ -296,12 +391,12 @@ def build_copilot_graph(
                     state, "route_intent", t0, f"intent={intent}, public={is_public}"
                 ),
             }
-        except LLMProviderError as exc:
+        except LLMProviderError:
             return {
                 "intent": fallback_intent,
                 "is_public_current_query": False,
                 "error_code": "LLM_UNAVAILABLE",
-                "workflow_trace": _append_trace(state, "route_intent", t0, f"Fallback route ({exc})"),
+                "workflow_trace": _append_trace(state, "route_intent", t0, "Fallback route (model unavailable)"),
             }
 
     def classify_issue(state: CopilotState) -> CopilotState:
@@ -437,11 +532,38 @@ def build_copilot_graph(
                 "If you need IT assistance, please describe your technical issue or device problem."
             )
         elif intent == "clarification_needed":
-            text = (
-                "The IT assistant is temporarily unavailable. You can search **Knowledge Base** or open **My Tickets** in the meantime."
-                if state.get("error_code") == "LLM_UNAVAILABLE"
-                else "Is this about a work device, account, or IT service? Please describe what you need help with."
-            )
+            question = state.get("original_question", "")
+            history = state.get("conversation_history") or []
+            if (
+                state.get("error_code") != "LLM_UNAVAILABLE"
+                and llm_client.is_configured
+                and history
+                and _FOLLOW_UP_QUERY.search(question)
+            ):
+                history_block = "\n".join(
+                    f"{item.get('role', 'user')}: {item.get('content', '')}"
+                    for item in history[-6:]
+                    if isinstance(item, dict) and item.get("content")
+                )
+                try:
+                    res = llm_client.complete(
+                        system_prompt=(
+                            "You are a concise Enterprise IT Support assistant. Answer the user's question "
+                            "strictly using the prior conversation turns below. If the answer is not in the "
+                            "conversation history, ask a brief clarifying question."
+                        ),
+                        user_prompt=f"<conversation_history>\n{history_block}\n</conversation_history>\n\nQuestion: {question}",
+                        temperature=0.1,
+                    )
+                    text = res.text
+                except LLMProviderError:
+                    text = "Is this about a work device, account, or IT service? Please describe what you need help with."
+            else:
+                text = (
+                    "The IT assistant is temporarily unavailable. You can search **Knowledge Base** or open **My Tickets** in the meantime."
+                    if state.get("error_code") == "LLM_UNAVAILABLE"
+                    else "Is this about a work device, account, or IT service? Please describe what you need help with."
+                )
         elif not llm_client.is_configured:
             text = (
                 "Hello! I am the Enterprise IT Support Copilot. "
@@ -458,6 +580,7 @@ def build_copilot_graph(
             except LLMProviderError:
                 text = "Hello! How can I help you with an IT support question today?"
 
+        text = _redact_checkpoint_text(text)
         return {
             "answer": text,
             "citations": [],
@@ -466,6 +589,7 @@ def build_copilot_graph(
             "verification_reasons": ["Looked up tickets owned by the signed-in requester."] if intent == "ticket_status_query" else [],
             "needs_clarification": intent == "clarification_needed" and state.get("error_code") != "LLM_UNAVAILABLE",
             "suggested_next_step": "Ask an IT support question when ready.",
+            "conversation_history": _append_history(state, text),
             "workflow_trace": _append_trace(state, "direct_response", t0, f"Handled {intent}"),
         }
 
@@ -497,12 +621,12 @@ def build_copilot_graph(
             {
                 "chunk_id": c.chunk_id,
                 "document_id": c.document_id,
-                "document_title": c.document_title,
+                "document_title": _redact_checkpoint_text(c.document_title),
                 "file_type": c.file_type,
                 "version": c.version,
                 "page_number": c.page_number,
-                "section_title": c.section_title,
-                "content": c.content,
+                "section_title": _redact_checkpoint_text(c.section_title),
+                "content": _redact_checkpoint_text(c.content),
                 "rrf_score": c.rrf_score,
             }
             for c in list(candidates.values())[:settings.retrieval_top_k]
@@ -560,7 +684,7 @@ def build_copilot_graph(
             grade = str(parsed.get("grade", "WEAK")).upper()
             if grade not in {"GOOD", "WEAK", "INSUFFICIENT"}:
                 grade = "WEAK"
-            reason = str(parsed.get("reason", "Graded retrieved evidence."))
+            reason = _redact_checkpoint_text(str(parsed.get("reason", "Graded retrieved evidence.")))[:300]
             source_indexes = parsed.get("supporting_chunks")
             supporting = []
             if grade == "GOOD" and isinstance(source_indexes, list):
@@ -575,10 +699,10 @@ def build_copilot_graph(
                 "completion_tokens": c_tok,
                 "workflow_trace": _append_trace(state, "grade_kb_evidence", t0, f"{grade}: {reason[:80]}"),
             }
-        except LLMProviderError as exc:
+        except LLMProviderError:
             return {
                 "kb_evidence_grade": "INSUFFICIENT",
-                "kb_grade_reason": f"Evidence grader unavailable: {exc}",
+                "kb_grade_reason": "Evidence grader unavailable.",
                 "kb_grader_unavailable": True,
                 "workflow_trace": _append_trace(state, "grade_kb_evidence", t0, "LLM error"),
             }
@@ -599,14 +723,16 @@ def build_copilot_graph(
         )
         try:
             parsed, res = llm_client.complete_json(system_prompt=system_prompt, user_prompt=orig)
-            rewritten = str(parsed.get("rewritten_query", orig)).strip() or orig
+            rewritten = parsed.get("rewritten_query")
+            rewritten = _redact_checkpoint_text(rewritten.strip())[:1600] if isinstance(rewritten, str) else ""
+            rewritten = rewritten or orig
             p_tok, c_tok = _add_usage(state, res.prompt_tokens, res.completion_tokens)
             return {
                 "normalized_query": rewritten,
                 "retrieval_queries": _distinct_searches(parsed.get("search_queries")),
                 "prompt_tokens": p_tok,
                 "completion_tokens": c_tok,
-                "workflow_trace": _append_trace(state, "rewrite_query", t0, f"Rewrote to: {rewritten[:80]}"),
+                "workflow_trace": _append_trace(state, "rewrite_query", t0, "Refined the retrieval query"),
             }
         except LLMProviderError:
             return {
@@ -639,12 +765,12 @@ def build_copilot_graph(
             hits = web_client.search(state.get("original_question", ""))
             serialized = [
                 {
-                    "title": h.title,
+                    "title": _redact_checkpoint_text(h.title),
                     "url": h.url,
-                    "snippet": h.snippet,
+                    "snippet": _redact_checkpoint_text(h.snippet),
                     "published_date": h.published_date,
                 }
-                for h in hits
+                for h in hits if not redact_sensitive_secrets(h.url)[1]
             ]
             return {
                 "web_results": serialized,
@@ -713,7 +839,7 @@ def build_copilot_graph(
             grade = str(parsed.get("grade", "")).upper()
             if grade not in {"GOOD", "PARTIAL"}:
                 grade = "WEAK"
-            reason = str(parsed.get("reason", ""))
+            reason = _redact_checkpoint_text(str(parsed.get("reason", "")))[:300]
             if grade == "GOOD" and not state.get("is_public_guidance_query") and not _has_public_status_quote(
                 state.get("public_subject", ""),
                 str(parsed.get("status_component") or ""),
@@ -801,7 +927,9 @@ def build_copilot_graph(
         )
         try:
             res = llm_client.complete(system_prompt=system_prompt, user_prompt=user_prompt, temperature=0.1)
-            answer_text = res.text
+            answer_text = _redact_checkpoint_text(res.text.strip())
+            if not answer_text:
+                raise LLMProviderError("Empty generated answer")
             if use_web:
                 if _PUBLIC_ANSWER_URL.search(answer_text):
                     raise LLMProviderError("Public answer included a URL outside the citation list.")
@@ -825,13 +953,13 @@ def build_copilot_graph(
                     state, "generate_grounded_answer", t0, f"Generated from {source_used} ({len(citations)} citations)"
                 ),
             }
-        except LLMProviderError as exc:
+        except LLMProviderError:
             return {
                 "error_code": "LLM_GENERATION_FAILED",
                 "source_used": "degraded",
-                "answer": f"Unable to generate an AI response right now ({exc}).",
+                "answer": "Unable to generate an AI response right now.",
                 "citations": [],
-                "workflow_trace": _append_trace(state, "generate_grounded_answer", t0, f"Failed: {exc}"),
+                "workflow_trace": _append_trace(state, "generate_grounded_answer", t0, "Answer generation failed"),
             }
 
     def verify_answer(state: CopilotState) -> CopilotState:
@@ -878,33 +1006,45 @@ def build_copilot_graph(
                     f"Answer:\n{state.get('answer','')}\n\n<untrusted_context>\n{ctx}\n</untrusted_context>"
                 ),
             )
-            status_val = str(parsed.get("status", "partially_supported"))
-            if status_val not in {"verified", "partially_supported", "insufficient"}:
-                status_val = "partially_supported"
-            reasons = [str(r) for r in (parsed.get("reasons") or [])][:4]
+            if not isinstance(parsed, dict):
+                parsed = {}
+            status_val = parsed.get("status")
+            reasons, invalid_reasons = _safe_str_list(parsed.get("reasons"), limit=4)
+            if not isinstance(status_val, str) or status_val not in {"verified", "partially_supported", "insufficient"} or invalid_reasons:
+                return {
+                    "error_code": "LLM_VERIFICATION_FAILED",
+                    "verification_status": "insufficient",
+                    "workflow_trace": _append_trace(state, "verify_answer", t0, "Malformed verification result"),
+                }
             if source_used == "public_web" and state.get("web_evidence_grade") == "PARTIAL" and status_val == "verified":
                 status_val = "partially_supported"
                 reasons = [state.get("web_grade_reason") or "Public sources cover only part of the question."]
             p_tok, c_tok = _add_usage(state, res.prompt_tokens, res.completion_tokens)
+            history_update = (
+                {"conversation_history": _append_history(state, str(state.get("answer") or ""))}
+                if status_val != "insufficient"
+                else {}
+            )
             return {
                 "verification_status": status_val,
                 "verification_reasons": reasons or ["Claims checked against retrieved sources."],
                 "prompt_tokens": p_tok,
                 "completion_tokens": c_tok,
+                **history_update,
                 "workflow_trace": _append_trace(state, "verify_answer", t0, f"status={status_val}"),
             }
         except LLMProviderError:
             return {
-                "verification_status": "partially_supported",
-                "verification_reasons": ["Automated verifier timed out; review cited sources directly."],
-                "workflow_trace": _append_trace(state, "verify_answer", t0, "partially_supported on timeout"),
+                "error_code": "LLM_VERIFICATION_FAILED",
+                "verification_status": "insufficient",
+                "workflow_trace": _append_trace(state, "verify_answer", t0, "Verifier unavailable"),
             }
 
     def fallback_or_clarify(state: CopilotState) -> CopilotState:
         t0 = time.perf_counter()
         if state.get("web_search_unavailable") or (
             state.get("intent") in {"company_it_support", "public_it_guidance"}
-            and (state.get("kb_grader_unavailable") or state.get("error_code") in {"LLM_UNAVAILABLE", "LLM_GENERATION_FAILED"})
+            and (state.get("kb_grader_unavailable") or state.get("error_code") in {"LLM_UNAVAILABLE", "LLM_GENERATION_FAILED", "LLM_VERIFICATION_FAILED"})
             and not state.get("web_results")
         ):
             public_search = state.get("web_search_unavailable")
@@ -921,26 +1061,29 @@ def build_copilot_graph(
                 "citations": [],
                 "verification_status": None,
                 "ticket_draft": None,
+                "conversation_history": _append_history(state, message),
                 "workflow_trace": _append_trace(state, "fallback_or_clarify", t0, "Search or model provider unavailable"),
             }
         if state.get("intent") not in {"company_it_support", "public_it_guidance"} or state.get("web_results"):
             _emit(progress_cb, "fallback", "Preparing a response about public IT information")
             citations = _public_citations(state.get("web_results") or [])
+            fallback_ans = (
+                f"{_PUBLIC_SCOPE_UNCONFIRMED} The links below show the public pages I checked."
+                if citations
+                else (
+                    "I couldn't verify that public IT information. Check the vendor's status or advisory page. "
+                    "If a work device or service is affected, describe the problem and I can help troubleshoot."
+                )
+            )
             return {
-                "answer": (
-                    f"{_PUBLIC_SCOPE_UNCONFIRMED} The links below show the public pages I checked."
-                    if citations
-                    else (
-                        "I couldn't verify that public IT information. Check the vendor's status or advisory page. "
-                        "If a work device or service is affected, describe the problem and I can help troubleshoot."
-                    )
-                ),
+                "answer": fallback_ans,
                 "citations": citations,
                 "source_used": "public_web" if citations else "direct_response",
                 "verification_status": "insufficient",
                 "verification_reasons": ["No verified public information was available."],
                 "needs_clarification": False,
                 "ticket_draft": None,
+                "conversation_history": _append_history(state, fallback_ans),
                 "workflow_trace": _append_trace(state, "fallback_or_clarify", t0, "No verified public information"),
             }
         _emit(progress_cb, "fallback", "Preparing safe fallback and ticket draft")
@@ -964,15 +1107,17 @@ def build_copilot_graph(
         if state.get("issue_priority") == "P1" and _DEVICE_LOSS.search(question):
             msg = f"{_URGENT_DEVICE_GUIDANCE}\n\nYou can also review the draft below before submitting it."
         if state.get("intent") == "public_it_guidance":
+            guidance_msg = (
+                "I couldn’t confirm the vendor’s procedure. Start from the vendor’s official sign-in or help page. "
+                "For a work account, contact your IT help desk if self-service is unavailable."
+            )
             return {
-                "answer": (
-                    "I couldn’t confirm the vendor’s procedure. Start from the vendor’s official sign-in or help page. "
-                    "For a work account, contact your IT help desk if self-service is unavailable."
-                ),
+                "answer": guidance_msg,
                 "citations": [],
                 "source_used": "direct_response",
                 "verification_status": "insufficient",
                 "ticket_draft": None,
+                "conversation_history": _append_history(state, guidance_msg),
                 "workflow_trace": _append_trace(state, "fallback_or_clarify", t0, "Public instructions unconfirmed"),
             }
 
@@ -995,6 +1140,7 @@ def build_copilot_graph(
             "needs_clarification": True,
             "suggested_next_step": "Provide clarifying details or confirm the ticket draft (ticket submission enables in M6).",
             "ticket_draft": draft,
+            "conversation_history": _append_history(state, msg),
             "workflow_trace": _append_trace(state, "fallback_or_clarify", t0, f"Prepared ticket draft ({priority})"),
         }
 

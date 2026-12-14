@@ -79,8 +79,8 @@ class LLMProvider(ABC):
             if not isinstance(parsed, dict):
                 raise ValueError("Expected JSON object")
             return parsed, res
-        except Exception as exc:
-            raise LLMProviderError(f"Invalid JSON from LLM provider: {exc}") from exc
+        except ValueError as exc:
+            raise LLMProviderError("Invalid JSON from LLM provider.") from exc
 
 
 class GroqCompatibleLLMProvider(LLMProvider):

@@ -11,6 +11,7 @@ class CopilotState(TypedDict, total=False):
     user_role: str
     conversation_id: str
     thread_id: str
+    conversation_history: list[dict[str, str]]
     original_question: str
     previous_question: str
     resolved_question: str

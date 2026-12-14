@@ -2,8 +2,9 @@
 
 from datetime import datetime
 from typing import Any, Literal
+from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class ChatStatusOut(BaseModel):
@@ -47,6 +48,14 @@ class ChatMessageRequest(BaseModel):
 
     message: str = Field(min_length=1, max_length=4000)
     model_preference: Literal["auto", "groq", "gemini", "ollama"] = "auto"
+    turn_id: UUID | None = None
+
+    @field_validator("message")
+    @classmethod
+    def validate_non_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Message cannot be empty or whitespace only.")
+        return value
 
 
 class ChatMessageOut(BaseModel):
