@@ -81,6 +81,17 @@ _DEVICE_LOSS = re.compile(
 )
 _TICKET_NUMBER = re.compile(r"\bIT-\d{6,}\b", re.I)
 _MY_TICKETS = re.compile(r"\b(?:status\b.{0,40}\btickets?|(?:list|show|view|check) (?:me )?my\b.{0,28}\btickets?)\b", re.I)
+_ERROR_CODE_RECALL = re.compile(
+    r"(?:what|which) (?:(?:was|were) )?(?:the |my )?error codes?"
+    r"(?: did i (?:face|see|get|report|mention|encounter|run into))?"
+    r"(?: earlier| before| last time)?",
+    re.I,
+)
+_REPORTED_ERROR_CODE = re.compile(
+    r"\b(?:ERR_[A-Z0-9_]+|AADSTS\d{4,10}|0x[A-F0-9]{3,16}|HTTP[ -][45]\d{2})\b"
+    r"|\berror(?: code)?[\s:=]+(\d{3,6})\b",
+    re.I,
+)
 _FOLLOW_UP_QUERY = re.compile(
     r"\b(?:that (?:same |last |previous )?(?:error|issue|step|problem)|"
     r"the (?:same|previous|last) (?:error|issue|step|problem)|same (?:one|device)|"
@@ -104,6 +115,17 @@ def _words(text: str) -> str:
 
 def _support_question(state: CopilotState) -> str:
     return state.get("resolved_question") or state.get("original_question", "")
+
+
+def _last_reported_error_codes(state: CopilotState) -> list[str]:
+    for turn in reversed(state.get("conversation_history", [])):
+        if turn.get("role") != "user":
+            continue
+        matches = _REPORTED_ERROR_CODE.finditer(turn.get("content", ""))
+        codes = list(dict.fromkeys(match.group(1) or match.group() for match in matches))
+        if codes:
+            return codes
+    return []
 
 
 def _distinct_searches(value: object) -> list[str]:
@@ -292,6 +314,11 @@ def build_copilot_graph(
         question = state.get("original_question", "")
 
         normalized = re.sub(r"\s+", " ", question).strip(" !.?")
+        if _ERROR_CODE_RECALL.fullmatch(normalized):
+            return {
+                "intent": "conversation_error_code",
+                "workflow_trace": _append_trace(state, "route_intent", t0, "Error code recall from conversation"),
+            }
         if normalized.lower() in _GREETING_TEXTS:
             return {
                 "intent": "greeting_general",
@@ -505,6 +532,7 @@ def build_copilot_graph(
         t0 = time.perf_counter()
         _emit(progress_cb, "generating", "Preparing direct response")
         intent = state.get("intent", "greeting_general")
+        needs_clarification = intent == "clarification_needed" and state.get("error_code") != "LLM_UNAVAILABLE"
         if intent == "ticket_status_query":
             question = state.get("original_question", "")
             ticket_number = _TICKET_NUMBER.search(question)
@@ -526,6 +554,14 @@ def build_copilot_graph(
                 text = "Your matching support tickets:\n\n" + "\n".join(rows) + "\n\nOpen **My Tickets** for the full history."
             else:
                 text = "Your account has no matching support tickets. Open **My Tickets** to check your ticket history."
+        elif intent == "conversation_error_code":
+            codes = _last_reported_error_codes(state)
+            needs_clarification = not codes
+            if codes:
+                code_list = ", ".join(f"`{code}`" for code in codes)
+                text = f"You reported {code_list} earlier in this conversation."
+            else:
+                text = "I couldn't find an error code you shared in this conversation. Please paste the code you saw."
         elif intent == "unsupported_request":
             text = (
                 "This request appears outside IT Support scope. "
@@ -587,7 +623,7 @@ def build_copilot_graph(
             "source_used": "direct_response",
             "verification_status": "verified" if intent == "ticket_status_query" else None,
             "verification_reasons": ["Looked up tickets owned by the signed-in requester."] if intent == "ticket_status_query" else [],
-            "needs_clarification": intent == "clarification_needed" and state.get("error_code") != "LLM_UNAVAILABLE",
+            "needs_clarification": needs_clarification,
             "suggested_next_step": "Ask an IT support question when ready.",
             "conversation_history": _append_history(state, text),
             "workflow_trace": _append_trace(state, "direct_response", t0, f"Handled {intent}"),
@@ -1150,7 +1186,9 @@ def build_copilot_graph(
 
     def after_route(state: CopilotState) -> str:
         intent = state.get("intent", "company_it_support")
-        if intent in {"greeting_general", "ticket_status_query", "unsupported_request", "clarification_needed"}:
+        if intent in {
+            "greeting_general", "ticket_status_query", "conversation_error_code", "unsupported_request", "clarification_needed"
+        }:
             return "direct_response"
         if state.get("is_public_current_query"):
             return "decide_external_search"
