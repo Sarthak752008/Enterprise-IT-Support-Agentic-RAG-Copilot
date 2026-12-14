@@ -120,7 +120,9 @@ def _redact_sensitive_secrets(text: str) -> tuple[str, bool]:
 _FOLLOW_UP = re.compile(
     r"\b(?:that (?:same |last |previous )?(?:error|issue|step|problem)|"
     r"the (?:same|previous|last) (?:error|issue|step|problem)|same (?:one|device)|"
-    r"still (?:fails|doesn't work|isn't working)|try that|what (?:next|about (?:it|that)))\b|"
+    r"still (?:fails|doesn't work|isn't working)|try that|what (?:next|about (?:it|that))|"
+    r"did i|have i|was i|i asked|i faced|i mentioned|earlier|before|previously|last time|"
+    r"which error|what error|my error)\b|"
     r"^\s*(?:how long\b|and\b|what if (?:it|that)\b|how (?:do|can) i (?:fix|do) (?:it|that)\b)",
     re.I,
 )

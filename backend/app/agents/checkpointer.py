@@ -1,6 +1,7 @@
 """Durable SQLAlchemy-backed LangGraph checkpointer (SQLite & PostgreSQL)."""
 
 from collections.abc import Iterator, Sequence
+import threading
 from typing import Any
 
 from langchain_core.runnables import RunnableConfig
@@ -25,6 +26,7 @@ class SQLAlchemyCheckpointSaver(BaseCheckpointSaver):
     def __init__(self, db_engine: Engine | None = None) -> None:
         super().__init__()
         self.engine: Engine = db_engine or default_engine
+        self._lock = threading.Lock()
         self.ensure_tables()
 
     def ensure_tables(self) -> None:
@@ -91,7 +93,7 @@ class SQLAlchemyCheckpointSaver(BaseCheckpointSaver):
         checkpoint_ns = configurable.get("checkpoint_ns", "")
         checkpoint_id = configurable.get("checkpoint_id")
 
-        with Session(self.engine) as session:
+        with self._lock, Session(self.engine, autoflush=False) as session:
             stmt = select(LangGraphCheckpoint).where(
                 LangGraphCheckpoint.thread_id == str(thread_id),
                 LangGraphCheckpoint.checkpoint_ns == str(checkpoint_ns),
@@ -124,7 +126,7 @@ class SQLAlchemyCheckpointSaver(BaseCheckpointSaver):
         ckpt_type, ckpt_blob = self.serde.dumps_typed(checkpoint)
         meta_type, meta_blob = self.serde.dumps_typed(metadata)
 
-        with Session(self.engine) as session:
+        with self._lock, Session(self.engine, autoflush=False) as session:
             existing = session.scalars(
                 select(LangGraphCheckpoint).where(
                     LangGraphCheckpoint.thread_id == thread_id,
@@ -172,7 +174,7 @@ class SQLAlchemyCheckpointSaver(BaseCheckpointSaver):
         checkpoint_ns = str(configurable.get("checkpoint_ns", ""))
         checkpoint_id = str(configurable["checkpoint_id"])
 
-        with Session(self.engine) as session:
+        with self._lock, Session(self.engine, autoflush=False) as session:
             for idx, (channel, value) in enumerate(writes):
                 val_type, val_blob = self.serde.dumps_typed(value)
                 existing = session.scalars(
@@ -213,7 +215,7 @@ class SQLAlchemyCheckpointSaver(BaseCheckpointSaver):
         before: RunnableConfig | None = None,
         limit: int | None = None,
     ) -> Iterator[CheckpointTuple]:
-        with Session(self.engine) as session:
+        with self._lock, Session(self.engine, autoflush=False) as session:
             stmt = select(LangGraphCheckpoint)
             if config is not None:
                 configurable = config.get("configurable", {})
@@ -252,7 +254,7 @@ class SQLAlchemyCheckpointSaver(BaseCheckpointSaver):
     def delete_thread(self, thread_id: str) -> None:
         """Delete all persisted checkpoints and pending writes for a thread_id."""
         tid = str(thread_id)
-        with Session(self.engine) as session:
+        with self._lock, Session(self.engine, autoflush=False) as session:
             session.execute(
                 delete(LangGraphCheckpointWrite).where(
                     LangGraphCheckpointWrite.thread_id == tid

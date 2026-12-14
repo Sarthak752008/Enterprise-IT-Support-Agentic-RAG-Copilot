@@ -83,7 +83,9 @@ _MY_TICKETS = re.compile(r"\b(?:status\b.{0,40}\btickets?|(?:list|show|view|chec
 _FOLLOW_UP_QUERY = re.compile(
     r"\b(?:that (?:same |last |previous )?(?:error|issue|step|problem)|"
     r"the (?:same|previous|last) (?:error|issue|step|problem)|same (?:one|device)|"
-    r"still (?:fails|doesn't work|isn't working)|try that|what (?:next|about (?:it|that)))\b|"
+    r"still (?:fails|doesn't work|isn't working)|try that|what (?:next|about (?:it|that))|"
+    r"did i|have i|was i|i asked|i faced|i mentioned|earlier|before|previously|last time|"
+    r"which error|what error|my error)\b|"
     r"^\s*(?:how long\b|and\b|what if (?:it|that)\b|how (?:do|can) i (?:fix|do) (?:it|that)\b)",
     re.I,
 )
@@ -542,11 +544,38 @@ def build_copilot_graph(
                 "If you need IT assistance, please describe your technical issue or device problem."
             )
         elif intent == "clarification_needed":
-            text = (
-                "The IT assistant is temporarily unavailable. You can search **Knowledge Base** or open **My Tickets** in the meantime."
-                if state.get("error_code") == "LLM_UNAVAILABLE"
-                else "Is this about a work device, account, or IT service? Please describe what you need help with."
-            )
+            question = state.get("original_question", "")
+            history = state.get("conversation_history") or []
+            if (
+                state.get("error_code") != "LLM_UNAVAILABLE"
+                and llm_client.is_configured
+                and history
+                and _FOLLOW_UP_QUERY.search(question)
+            ):
+                history_block = "\n".join(
+                    f"{item.get('role', 'user')}: {item.get('content', '')}"
+                    for item in history[-6:]
+                    if isinstance(item, dict) and item.get("content")
+                )
+                try:
+                    res = llm_client.complete(
+                        system_prompt=(
+                            "You are a concise Enterprise IT Support assistant. Answer the user's question "
+                            "strictly using the prior conversation turns below. If the answer is not in the "
+                            "conversation history, ask a brief clarifying question."
+                        ),
+                        user_prompt=f"<conversation_history>\n{history_block}\n</conversation_history>\n\nQuestion: {question}",
+                        temperature=0.1,
+                    )
+                    text = res.text
+                except LLMProviderError:
+                    text = "Is this about a work device, account, or IT service? Please describe what you need help with."
+            else:
+                text = (
+                    "The IT assistant is temporarily unavailable. You can search **Knowledge Base** or open **My Tickets** in the meantime."
+                    if state.get("error_code") == "LLM_UNAVAILABLE"
+                    else "Is this about a work device, account, or IT service? Please describe what you need help with."
+                )
         elif not llm_client.is_configured:
             text = (
                 "Hello! I am the Enterprise IT Support Copilot. "

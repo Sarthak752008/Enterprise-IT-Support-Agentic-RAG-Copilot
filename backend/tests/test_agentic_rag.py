@@ -821,6 +821,10 @@ def test_follow_up_and_local_support_actions(
                         self.model_name,
                     )
                 return LLMResult('{"intent":"clarification_needed"}', self.model_name)
+            if "intent router" in system and "what error code did i face" in prompt:
+                return LLMResult('{"intent":"clarification_needed"}', self.model_name)
+            if "strictly using the prior conversation turns" in system and "ERR_VPN_401" in prompt:
+                return LLMResult("You previously asked about **ERR_VPN_401** on AcmeVPN.", self.model_name)
             return super().complete(**kwargs)
 
     retriever, users = _setup_data(db_session, tmp_path)
@@ -1063,6 +1067,10 @@ def test_durable_checkpointer_reopen_isolation_and_stale_state_reset(
                         self.model_name,
                     )
                 return LLMResult('{"intent":"clarification_needed"}', self.model_name)
+            if "intent router" in system and "what error code did i face" in prompt:
+                return LLMResult('{"intent":"clarification_needed"}', self.model_name)
+            if "strictly using the prior conversation turns" in system and "ERR_VPN_401" in prompt:
+                return LLMResult("You previously asked about **ERR_VPN_401** on AcmeVPN.", self.model_name)
             return super().complete(**kwargs)
 
     retriever, users = _setup_data(db_session, tmp_path)
@@ -1115,6 +1123,21 @@ def test_durable_checkpointer_reopen_isolation_and_stale_state_reset(
     )
     assert t2["source_used"] == "private_kb"
     assert "60 seconds" in t2["answer"]
+
+    # 2b. Conversational recall question ("what error code did i face ?") uses checkpointed history
+    t2_recall = graph2.invoke(
+        {
+            "organization_id": emp.organization_id,
+            "user_id": emp.id,
+            "user_role": emp.role.value,
+            "conversation_id": "conv-a",
+            "thread_id": thread_a,
+            "original_question": "what error code did i face ?",
+        },
+        config={"configurable": {"thread_id": thread_a}},
+    )
+    assert t2_recall["source_used"] == "direct_response"
+    assert "ERR_VPN_401" in t2_recall["answer"]
 
     # 3. New thread starts completely clean (no leaked history from thread_a)
     thread_b = f"{emp.organization_id}:{emp.id}:conv-b"
