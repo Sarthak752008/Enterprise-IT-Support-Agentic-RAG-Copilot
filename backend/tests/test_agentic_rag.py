@@ -1,5 +1,6 @@
 """Milestone 5 tests (mocked LLM/Tavily adapters): LangGraph routes, Tavily safety, citations, SSE, and ACL."""
 
+import json
 from pathlib import Path
 from uuid import uuid4
 
@@ -1346,21 +1347,11 @@ def test_file_backed_api_commits_turn_and_checkpoint_together(tmp_path: Path, mo
         org_id = users["emp1"].organization_id
         user_id = users["emp1"].id
 
-    class RecallLLM(FakeMockLLMProvider):
-        def complete(self, **kwargs):
-            system = kwargs["system_prompt"]
-            prompt = kwargs["user_prompt"]
-            if "intent router" in system and "what error code did i face" in prompt:
-                return LLMResult('{"intent":"clarification_needed"}', self.model_name)
-            if "strictly using the prior conversation turns" in system and "ERR_VPN_401" in prompt:
-                return LLMResult("You previously reported **ERR_VPN_401**.", self.model_name)
-            return super().complete(**kwargs)
-
     def test_db():
         with Session(engine, autoflush=False) as db:
             yield db
 
-    llm = RecallLLM()
+    llm = FakeMockLLMProvider()
     instance = create_app()
     instance.dependency_overrides.update({
         get_db: test_db,
@@ -1388,9 +1379,26 @@ def test_file_backed_api_commits_turn_and_checkpoint_together(tmp_path: Path, mo
             config = {"configurable": {"thread_id": f"{org_id}:{user_id}:{conv}"}}
             checkpoint = saver.get_tuple(config)
             assert set(checkpoint.checkpoint["channel_values"]) == {"conversation_history"}
-            followup = client.post(f"{path}/messages", headers=headers, json={"message": "what error code did i face?"})
+            followup = client.post(f"{path}/stream", headers=headers, json={"message": "Which error code did i face"})
             assert followup.status_code == 200
-            assert "ERR_VPN_401" in followup.json()["content"]
+            complete = next(block for block in followup.text.split("\n\n") if block.startswith("event: complete\n"))
+            recall = json.loads(complete.split("\ndata: ", 1)[1])
+            assert recall["source_used"] == "direct_response"
+            assert "ERR_VPN_401" in recall["content"]
+            assert recall["citations"] == []
+            assert recall["ticket_draft"] is None
+            assert len(llm.prompts_seen) == calls
+
+            new_id = client.post("/api/v1/chat/conversations", headers=headers, json={}).json()["id"]
+            unrelated = client.post(
+                f"/api/v1/chat/conversations/{new_id}/messages", headers=headers,
+                json={"message": "Which error code did I face?"},
+            ).json()
+            assert unrelated["source_used"] == "direct_response"
+            assert unrelated["needs_clarification"] is True
+            assert "ERR_VPN_401" not in unrelated["content"]
+            assert unrelated["ticket_draft"] is None
+            assert len(llm.prompts_seen) == calls
             saved = saver.get_tuple(config)
             original_put = SQLAlchemyCheckpointSaver.put
 
