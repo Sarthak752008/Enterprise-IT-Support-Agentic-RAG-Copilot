@@ -60,11 +60,13 @@ const SOURCE_LABELS: Record<string, string> = {
   public_web: "External Web Search",
   direct_response: "Direct Response",
   insufficient_evidence: "Needs IT Ticket",
-  degraded: "Provider Unconfigured",
+  degraded: "Service Unavailable",
 };
 
 const VERIFICATION_LABELS: Record<string, string> = {
   verified: "Verified Answer",
+  partially_supported: "Partially Supported",
+  insufficient: "Insufficient Evidence",
   unverified: "Needs Review",
   not_applicable: "General Reply",
 };
@@ -90,7 +92,11 @@ export default function EmployeeSupportPage() {
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
-  const [failedPrompt, setFailedPrompt] = useState<string | null>(null);
+  const [failedTurn, setFailedTurn] = useState<{
+    text: string;
+    id: string;
+    conversationId: string | null;
+  } | null>(null);
   const [progressText, setProgressText] = useState<string | null>(null);
   const [liveTraceEvents, setLiveTraceEvents] = useState<LiveTraceEvent[]>([]);
   const [sending, setSending] = useState(false);
@@ -168,10 +174,12 @@ export default function EmployeeSupportPage() {
   }, [messages.length, progressText]);
 
   async function selectConversation(convId: string) {
+    if (sending) return;
     setActiveConvId(convId);
     setLiveTraceEvents([]);
     setSelectedTraceMsgId(null);
     setError(null);
+    setFailedTurn(null);
     try {
       const [msgs, atts] = await Promise.all([
         apiClient.listConversationMessages(convId),
@@ -188,6 +196,7 @@ export default function EmployeeSupportPage() {
   }
 
   async function handleNewConversation() {
+    if (sending) return;
     try {
       const created = await apiClient.createConversation("New IT Support Chat");
       setConversations((prev) => [created, ...prev]);
@@ -196,6 +205,8 @@ export default function EmployeeSupportPage() {
       setAttachedDocs([]);
       setLiveTraceEvents([]);
       setSelectedTraceMsgId(null);
+      setError(null);
+      setFailedTurn(null);
     } catch (err) {
       notify(
         err instanceof ApiError ? err.detail : "Unable to create conversation.",
@@ -255,7 +266,7 @@ export default function EmployeeSupportPage() {
     }
   }
 
-  async function handleSend(textOverride?: string) {
+  async function handleSend(textOverride?: string, retryId?: string) {
     const text = (textOverride ?? input).trim();
     if (!text || sending) return;
 
@@ -269,13 +280,16 @@ export default function EmployeeSupportPage() {
       },
     ]);
     setError(null);
-    setFailedPrompt(null);
+    setFailedTurn(null);
 
-    const tempId = `temp-${Date.now()}`;
+    const turnId = retryId ?? (failedTurn?.text === text && failedTurn.conversationId === activeConvId
+      ? failedTurn.id
+      : crypto.randomUUID());
+    const tempId = `temp-${turnId}`;
+    let convId = activeConvId;
     try {
-      let convId = activeConvId;
       if (!convId) {
-        const created = await apiClient.createConversation(text.slice(0, 60));
+        const created = await apiClient.createConversation("New IT Support Chat");
         convId = created.id;
         setConversations((prev) => [created, ...prev]);
         setActiveConvId(convId);
@@ -306,7 +320,7 @@ export default function EmployeeSupportPage() {
         created_at: new Date().toISOString(),
       };
       setMessages((prev) => [...prev, optimisticUserMsg]);
-      if (!textOverride) setInput("");
+      if (!textOverride || retryId) setInput("");
 
       const assistantMsg = await apiClient.streamChatMessage(
         convId,
@@ -318,22 +332,33 @@ export default function EmployeeSupportPage() {
             { stage, message: msg, timestamp: new Date().toISOString() },
           ]);
         },
-        modelPreference
+        modelPreference,
+        turnId
       );
 
-      setMessages((prev) => [...prev, assistantMsg]);
+      setMessages((prev) => prev.some((message) => message.id === assistantMsg.id)
+        ? prev.filter((message) => message.id !== tempId)
+        : [...prev, assistantMsg]);
       setSelectedTraceMsgId(assistantMsg.id);
-      const updatedConvs = await apiClient.listConversations();
-      setConversations(updatedConvs);
+      const [savedMessages, updatedConvs] = await Promise.allSettled([
+        apiClient.listConversationMessages(convId),
+        apiClient.listConversations(),
+      ]);
+      if (savedMessages.status === "fulfilled") setMessages(savedMessages.value);
+      if (updatedConvs.status === "fulfilled") setConversations(updatedConvs.value);
     } catch (err) {
       // Reconcile unsaved optimistic user message so user can retry safely without duplicate/phantom turns.
       setMessages((prev) => prev.filter((m) => m.id !== tempId));
-      if (!textOverride) setInput(text);
-      setFailedPrompt(text);
+      if (!textOverride || retryId) setInput(text);
+      setFailedTurn({ text, id: turnId, conversationId: convId });
       const msg =
         err instanceof ApiError ? err.detail : "Failed to get AI response. Please retry.";
       setError(msg);
       notify(msg, "error");
+      if (convId) {
+        const [saved] = await Promise.allSettled([apiClient.listConversationMessages(convId)]);
+        if (saved.status === "fulfilled") setMessages(saved.value);
+      }
     } finally {
       setSending(false);
       setProgressText(null);
@@ -940,10 +965,10 @@ export default function EmployeeSupportPage() {
                     <p className="font-semibold">Request failed</p>
                     <p className="text-red-700">{error}</p>
                   </div>
-                  {failedPrompt ? (
+                  {failedTurn ? (
                     <button
                       type="button"
-                      onClick={() => handleSend(failedPrompt)}
+                      onClick={() => handleSend(failedTurn.text, failedTurn.id)}
                       disabled={sending}
                       className="shrink-0 rounded border border-red-300 bg-white px-2.5 py-1 text-xs font-medium text-red-800 hover:bg-red-100 disabled:opacity-50"
                     >

@@ -16,6 +16,7 @@ from app.agents.public_web import PublicWebSearchClient
 from app.agents.state import CopilotState
 from app.agents.tavily_client import TavilySearchClient
 from app.core.config import get_settings
+from app.core.redaction import redact_sensitive_secrets
 from app.models.ticket import Ticket, TicketStatus
 from app.rag.retriever import HybridRetriever
 
@@ -158,16 +159,7 @@ def _append_trace(
 
 
 def _redact_checkpoint_text(text: str) -> str:
-    redacted = re.sub(
-        r"(?i)\b(password|passwd|pwd|passcode|pin|otp|mfa\s*code|secret|token|api[\s_-]*key)\b(\s+(?:is|was|:|=)\s+|\s*[:=]\s*)(\S+)",
-        r"\1\2[REDACTED]",
-        text,
-    )
-    redacted = re.sub(r"\b(gsk_[A-Za-z0-9]{12,}|sk-[A-Za-z0-9_-]{16,})\b", "[REDACTED_KEY]", redacted)
-    redacted = re.sub(r"(?i)\bBearer\s+[A-Za-z0-9._-]{16,}\b", "Bearer [REDACTED]", redacted)
-    redacted = re.sub(r"\b(?:\d{4}[ -]?){3}\d{1,4}\b", "[REDACTED_CARD]", redacted)
-    redacted = re.sub(r"\b\d{3}-\d{2}-\d{4}\b", "[REDACTED_SSN]", redacted)
-    return redacted
+    return redact_sensitive_secrets(text)[0]
 
 
 def _append_history(state: CopilotState, answer: str) -> list[dict[str, str]]:
@@ -186,13 +178,9 @@ def _append_history(state: CopilotState, answer: str) -> list[dict[str, str]]:
 
 
 def _safe_str_list(value: object, limit: int = 4) -> tuple[list[str], bool]:
-    if value is None:
-        return [], False
-    if isinstance(value, list):
-        return [str(r)[:300] for r in value if r is not None and str(r).strip()][:limit], False
-    if isinstance(value, str) and value.strip():
-        return [value.strip()[:300]], False
-    return [], True
+    if not isinstance(value, list) or not all(isinstance(reason, str) for reason in value):
+        return [], True
+    return [_redact_checkpoint_text(reason.strip())[:300] for reason in value if reason.strip()][:limit], False
 
 
 def _emit(cb: ProgressCallback | None, stage: str, message: str) -> None:
@@ -403,12 +391,12 @@ def build_copilot_graph(
                     state, "route_intent", t0, f"intent={intent}, public={is_public}"
                 ),
             }
-        except LLMProviderError as exc:
+        except LLMProviderError:
             return {
                 "intent": fallback_intent,
                 "is_public_current_query": False,
                 "error_code": "LLM_UNAVAILABLE",
-                "workflow_trace": _append_trace(state, "route_intent", t0, f"Fallback route ({exc})"),
+                "workflow_trace": _append_trace(state, "route_intent", t0, "Fallback route (model unavailable)"),
             }
 
     def classify_issue(state: CopilotState) -> CopilotState:
@@ -592,6 +580,7 @@ def build_copilot_graph(
             except LLMProviderError:
                 text = "Hello! How can I help you with an IT support question today?"
 
+        text = _redact_checkpoint_text(text)
         return {
             "answer": text,
             "citations": [],
@@ -632,12 +621,12 @@ def build_copilot_graph(
             {
                 "chunk_id": c.chunk_id,
                 "document_id": c.document_id,
-                "document_title": c.document_title,
+                "document_title": _redact_checkpoint_text(c.document_title),
                 "file_type": c.file_type,
                 "version": c.version,
                 "page_number": c.page_number,
-                "section_title": c.section_title,
-                "content": c.content,
+                "section_title": _redact_checkpoint_text(c.section_title),
+                "content": _redact_checkpoint_text(c.content),
                 "rrf_score": c.rrf_score,
             }
             for c in list(candidates.values())[:settings.retrieval_top_k]
@@ -695,7 +684,7 @@ def build_copilot_graph(
             grade = str(parsed.get("grade", "WEAK")).upper()
             if grade not in {"GOOD", "WEAK", "INSUFFICIENT"}:
                 grade = "WEAK"
-            reason = str(parsed.get("reason", "Graded retrieved evidence."))
+            reason = _redact_checkpoint_text(str(parsed.get("reason", "Graded retrieved evidence.")))[:300]
             source_indexes = parsed.get("supporting_chunks")
             supporting = []
             if grade == "GOOD" and isinstance(source_indexes, list):
@@ -710,10 +699,10 @@ def build_copilot_graph(
                 "completion_tokens": c_tok,
                 "workflow_trace": _append_trace(state, "grade_kb_evidence", t0, f"{grade}: {reason[:80]}"),
             }
-        except LLMProviderError as exc:
+        except LLMProviderError:
             return {
                 "kb_evidence_grade": "INSUFFICIENT",
-                "kb_grade_reason": f"Evidence grader unavailable: {exc}",
+                "kb_grade_reason": "Evidence grader unavailable.",
                 "kb_grader_unavailable": True,
                 "workflow_trace": _append_trace(state, "grade_kb_evidence", t0, "LLM error"),
             }
@@ -734,14 +723,16 @@ def build_copilot_graph(
         )
         try:
             parsed, res = llm_client.complete_json(system_prompt=system_prompt, user_prompt=orig)
-            rewritten = str(parsed.get("rewritten_query", orig)).strip() or orig
+            rewritten = parsed.get("rewritten_query")
+            rewritten = _redact_checkpoint_text(rewritten.strip())[:1600] if isinstance(rewritten, str) else ""
+            rewritten = rewritten or orig
             p_tok, c_tok = _add_usage(state, res.prompt_tokens, res.completion_tokens)
             return {
                 "normalized_query": rewritten,
                 "retrieval_queries": _distinct_searches(parsed.get("search_queries")),
                 "prompt_tokens": p_tok,
                 "completion_tokens": c_tok,
-                "workflow_trace": _append_trace(state, "rewrite_query", t0, f"Rewrote to: {rewritten[:80]}"),
+                "workflow_trace": _append_trace(state, "rewrite_query", t0, "Refined the retrieval query"),
             }
         except LLMProviderError:
             return {
@@ -774,12 +765,12 @@ def build_copilot_graph(
             hits = web_client.search(state.get("original_question", ""))
             serialized = [
                 {
-                    "title": h.title,
+                    "title": _redact_checkpoint_text(h.title),
                     "url": h.url,
-                    "snippet": h.snippet,
+                    "snippet": _redact_checkpoint_text(h.snippet),
                     "published_date": h.published_date,
                 }
-                for h in hits
+                for h in hits if not redact_sensitive_secrets(h.url)[1]
             ]
             return {
                 "web_results": serialized,
@@ -848,7 +839,7 @@ def build_copilot_graph(
             grade = str(parsed.get("grade", "")).upper()
             if grade not in {"GOOD", "PARTIAL"}:
                 grade = "WEAK"
-            reason = str(parsed.get("reason", ""))
+            reason = _redact_checkpoint_text(str(parsed.get("reason", "")))[:300]
             if grade == "GOOD" and not state.get("is_public_guidance_query") and not _has_public_status_quote(
                 state.get("public_subject", ""),
                 str(parsed.get("status_component") or ""),
@@ -936,7 +927,9 @@ def build_copilot_graph(
         )
         try:
             res = llm_client.complete(system_prompt=system_prompt, user_prompt=user_prompt, temperature=0.1)
-            answer_text = res.text
+            answer_text = _redact_checkpoint_text(res.text.strip())
+            if not answer_text:
+                raise LLMProviderError("Empty generated answer")
             if use_web:
                 if _PUBLIC_ANSWER_URL.search(answer_text):
                     raise LLMProviderError("Public answer included a URL outside the citation list.")
@@ -960,13 +953,13 @@ def build_copilot_graph(
                     state, "generate_grounded_answer", t0, f"Generated from {source_used} ({len(citations)} citations)"
                 ),
             }
-        except LLMProviderError as exc:
+        except LLMProviderError:
             return {
                 "error_code": "LLM_GENERATION_FAILED",
                 "source_used": "degraded",
-                "answer": f"Unable to generate an AI response right now ({exc}).",
+                "answer": "Unable to generate an AI response right now.",
                 "citations": [],
-                "workflow_trace": _append_trace(state, "generate_grounded_answer", t0, f"Failed: {exc}"),
+                "workflow_trace": _append_trace(state, "generate_grounded_answer", t0, "Answer generation failed"),
             }
 
     def verify_answer(state: CopilotState) -> CopilotState:
@@ -1015,14 +1008,14 @@ def build_copilot_graph(
             )
             if not isinstance(parsed, dict):
                 parsed = {}
-            status_raw = parsed.get("status", "partially_supported")
-            status_val = str(status_raw) if isinstance(status_raw, str) else "partially_supported"
-            if status_val not in {"verified", "partially_supported", "insufficient"}:
-                status_val = "partially_supported"
+            status_val = parsed.get("status")
             reasons, invalid_reasons = _safe_str_list(parsed.get("reasons"), limit=4)
-            if invalid_reasons:
-                status_val = "partially_supported"
-                reasons = ["Automated verifier returned invalid reasoning format; review cited sources directly."]
+            if not isinstance(status_val, str) or status_val not in {"verified", "partially_supported", "insufficient"} or invalid_reasons:
+                return {
+                    "error_code": "LLM_VERIFICATION_FAILED",
+                    "verification_status": "insufficient",
+                    "workflow_trace": _append_trace(state, "verify_answer", t0, "Malformed verification result"),
+                }
             if source_used == "public_web" and state.get("web_evidence_grade") == "PARTIAL" and status_val == "verified":
                 status_val = "partially_supported"
                 reasons = [state.get("web_grade_reason") or "Public sources cover only part of the question."]
@@ -1042,17 +1035,16 @@ def build_copilot_graph(
             }
         except LLMProviderError:
             return {
-                "verification_status": "partially_supported",
-                "verification_reasons": ["Automated verifier timed out; review cited sources directly."],
-                "conversation_history": _append_history(state, str(state.get("answer") or "")),
-                "workflow_trace": _append_trace(state, "verify_answer", t0, "partially_supported on timeout"),
+                "error_code": "LLM_VERIFICATION_FAILED",
+                "verification_status": "insufficient",
+                "workflow_trace": _append_trace(state, "verify_answer", t0, "Verifier unavailable"),
             }
 
     def fallback_or_clarify(state: CopilotState) -> CopilotState:
         t0 = time.perf_counter()
         if state.get("web_search_unavailable") or (
             state.get("intent") in {"company_it_support", "public_it_guidance"}
-            and (state.get("kb_grader_unavailable") or state.get("error_code") in {"LLM_UNAVAILABLE", "LLM_GENERATION_FAILED"})
+            and (state.get("kb_grader_unavailable") or state.get("error_code") in {"LLM_UNAVAILABLE", "LLM_GENERATION_FAILED", "LLM_VERIFICATION_FAILED"})
             and not state.get("web_results")
         ):
             public_search = state.get("web_search_unavailable")

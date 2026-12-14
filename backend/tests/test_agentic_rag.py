@@ -1,9 +1,12 @@
 """Milestone 5 tests (mocked LLM/Tavily adapters): LangGraph routes, Tavily safety, citations, SSE, and ACL."""
 
 from pathlib import Path
+from uuid import uuid4
 
 from fastapi.testclient import TestClient
 import httpx
+import pytest
+from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from app.agents.llm import LLMProvider, LLMProviderError, LLMResult
@@ -12,6 +15,7 @@ from app.api.routes.chat import get_llm_provider, get_tavily_client
 from app.api.routes.knowledge import get_hybrid_retriever
 from app.auth.security import hash_password
 from app.core.config import get_settings
+from app.database.session import Base, get_db
 from app.main import app
 from app.models.document import AccessScope
 from app.models.organization import Organization
@@ -1190,6 +1194,14 @@ def test_durable_checkpointer_reopen_isolation_and_stale_state_reset(
     assert saver2.get_tuple({"configurable": {"thread_id": thread_a}}) is None
 
 
+@pytest.mark.parametrize("provider_text", ["{malformed", '["not an object"]'])
+def test_llm_json_rejects_malformed_text_and_non_objects(provider_text: str, monkeypatch) -> None:
+    llm = FakeMockLLMProvider()
+    monkeypatch.setattr(llm, "complete", lambda **_: LLMResult(provider_text, llm.model_name))
+    with pytest.raises(LLMProviderError, match="Invalid JSON from LLM provider"):
+        llm.complete_json(system_prompt="Return a JSON object.", user_prompt="Test")
+
+
 def test_malformed_verifier_json_boundary_and_sanitized_sse_failure(
     client: TestClient,
     db_session: Session,
@@ -1224,9 +1236,10 @@ def test_malformed_verifier_json_boundary_and_sanitized_sse_failure(
         },
         config={"configurable": {"thread_id": f"{emp.organization_id}:{emp.id}:conv-malformed"}},
     )
-    assert res["verification_status"] == "partially_supported"
-    assert isinstance(res["verification_reasons"], list)
-    assert len(res["verification_reasons"]) >= 1
+    assert res["source_used"] == "degraded"
+    assert res["citations"] == []
+    assert "temporarily unavailable" in res["answer"]
+    assert "60 seconds" not in res["answer"]
 
     # 2. API boundary: blank, 4000-char valid, 4001-char invalid, and sanitized SSE failure
     app.dependency_overrides[get_hybrid_retriever] = lambda: retriever
@@ -1258,9 +1271,10 @@ def test_malformed_verifier_json_boundary_and_sanitized_sse_failure(
         too_long = client.post(
             f"/api/v1/chat/conversations/{conv_id}/messages",
             headers=emp_headers,
-            json={"message": "a" * 4001},
+            json={"message": "password=SensitiveValue " + "a" * 4001},
         )
         assert too_long.status_code == 422
+        assert "SensitiveValue" not in too_long.text
 
         # 3. Sanitized SSE failure must not leak raw exception or secrets
         class ExplodingRetriever:
@@ -1278,9 +1292,88 @@ def test_malformed_verifier_json_boundary_and_sanitized_sse_failure(
         assert "sk-secret-value-1234567890" not in sse.text
         assert "RuntimeError" not in sse.text
         assert "Please retry" in sse.text
+        assert sse.headers["X-Request-ID"] in sse.text
 
         # 4. Deleting conversation removes persisted checkpoints
         del_resp = client.delete(f"/api/v1/chat/conversations/{conv_id}", headers=emp_headers)
         assert del_resp.status_code == 200
     finally:
         app.dependency_overrides.clear()
+
+
+def test_file_backed_api_commits_turn_and_checkpoint_together(tmp_path: Path, monkeypatch) -> None:
+    from app.agents.checkpointer import SQLAlchemyCheckpointSaver
+    from app.main import create_app
+
+    engine = create_engine(f"sqlite:///{(tmp_path / 'conversation.db').as_posix()}", connect_args={"timeout": 0.2})
+    monkeypatch.setattr("app.main.engine", engine)
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        retriever, users = _setup_data(db, tmp_path)
+        org_id = users["emp1"].organization_id
+        user_id = users["emp1"].id
+
+    class RecallLLM(FakeMockLLMProvider):
+        def complete(self, **kwargs):
+            system = kwargs["system_prompt"]
+            prompt = kwargs["user_prompt"]
+            if "intent router" in system and "what error code did i face" in prompt:
+                return LLMResult('{"intent":"clarification_needed"}', self.model_name)
+            if "strictly using the prior conversation turns" in system and "ERR_VPN_401" in prompt:
+                return LLMResult("You previously reported **ERR_VPN_401**.", self.model_name)
+            return super().complete(**kwargs)
+
+    def test_db():
+        with Session(engine, autoflush=False) as db:
+            yield db
+
+    llm = RecallLLM()
+    instance = create_app()
+    instance.dependency_overrides.update({
+        get_db: test_db,
+        get_hybrid_retriever: lambda: retriever,
+        get_llm_provider: lambda: llm,
+        get_tavily_client: lambda: FakeMockTavilyClient(configured=False),
+    })
+    try:
+        with TestClient(instance) as client:
+            headers = _login(client, "emp1@m5.com")
+            conv = client.post("/api/v1/chat/conversations", headers=headers, json={}).json()["id"]
+            path = f"/api/v1/chat/conversations/{conv}"
+            turn = {"message": "How do I fix ERR_VPN_401?", "turn_id": str(uuid4())}
+            first = client.post(f"{path}/messages", headers=headers, json=turn)
+            assert first.status_code == 200
+            assert first.json()["source_used"] == "private_kb"
+            calls = len(llm.prompts_seen)
+            repeated = client.post(f"{path}/stream", headers=headers, json=turn)
+            assert first.json()["id"] in repeated.text
+            assert len(llm.prompts_seen) == calls
+            assert len(client.get(f"{path}/messages", headers=headers).json()) == 2
+
+        with TestClient(instance) as client:
+            saver = SQLAlchemyCheckpointSaver(engine)
+            config = {"configurable": {"thread_id": f"{org_id}:{user_id}:{conv}"}}
+            checkpoint = saver.get_tuple(config)
+            assert set(checkpoint.checkpoint["channel_values"]) == {"conversation_history"}
+            followup = client.post(f"{path}/messages", headers=headers, json={"message": "what error code did i face?"})
+            assert followup.status_code == 200
+            assert "ERR_VPN_401" in followup.json()["content"]
+            saved = saver.get_tuple(config)
+            original_put = SQLAlchemyCheckpointSaver.put
+
+            def fail_after_checkpoint_insert(self, *args, transaction=None, **kwargs):
+                original_put(self, *args, transaction=transaction, **kwargs)
+                transaction.flush()
+                raise RuntimeError("Synthetic database write failure")
+
+            with monkeypatch.context() as failing:
+                failing.setattr(SQLAlchemyCheckpointSaver, "put", fail_after_checkpoint_insert)
+                attempted = client.post(f"{path}/stream", headers=headers, json={"message": "hello"})
+                assert "event: error" in attempted.text
+
+            assert saver.get_tuple(config).config == saved.config
+            assert len(client.get(f"{path}/messages", headers=headers).json()) == 4
+            assert client.delete(path, headers=headers).status_code == 200
+            assert saver.get_tuple(config) is None
+    finally:
+        engine.dispose()

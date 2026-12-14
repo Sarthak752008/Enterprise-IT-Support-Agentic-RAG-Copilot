@@ -54,20 +54,20 @@ npm run dev
 
 ## Persistent Multi-Turn Conversations (Checkpointer & `thread_id`)
 
-- **Checkpointer Backend**: `SQLAlchemyCheckpointSaver` (`backend/app/agents/checkpointer.py`) persists LangGraph checkpoints and pending writes in `langgraph_checkpoints` and `langgraph_checkpoint_writes` (migration `0010_m8_langgraph_checkpoints`) using the application's existing SQLAlchemy `Engine` (SQLite locally, PostgreSQL in Docker/Render). It is initialized during FastAPI `_lifespan` (`app.state.checkpointer`) and injected into `build_copilot_graph()`.
-- **Server-Derived `thread_id`**: `_derive_thread_id(user, conv)` computes `"{organization_id}:{user_id}:{conversation_id}"` after `_get_owned_conversation` ownership verification. Deleting one or all conversations invokes `checkpointer.delete_thread(thread_id)`.
-- **Per-Turn State Reset**: `validate_and_load_context` resets per-turn fields (`error_code`, `intent`, `retrieved_chunks`, `citations`, `ticket_draft`, `workflow_trace`, etc.) before loading bounded, secret-redacted `conversation_history` (up to 6 turns) so stale errors or drafts never leak across turns.
+- `SQLAlchemyCheckpointSaver` shares the application's SQLAlchemy engine on SQLite and PostgreSQL. Migration `0010_m8_langgraph_checkpoints` creates its tables. `CopilotTurnSaver` keeps intermediate snapshots in memory and commits the completed turn's bounded, redacted history in the same transaction as the transcript. An interrupted turn can be retried from the last completed turn.
+- The API derives `thread_id` as `{organization_id}:{user_id}:{conversation_id}` after checking conversation ownership. Conversation deletion clears checkpoints in the same transaction. Older conversations and conversations that start with a cached response seed their history from the saved transcript. Credential guard messages are excluded from follow-up context.
+- `validate_and_load_context()` resets routing, evidence, citations, trace, and other per-turn fields. The history includes up to six user and assistant pairs. The database stores that history separately from the message payload. Raw evidence and intermediate answers stay in memory.
 
 ### Same-Conversation Request / Response Example
-Turn 1 (`POST /api/v1/chat/conversations/{conversation_id}/messages`):
+Send the first turn to `POST /api/v1/chat/conversations/{conversation_id}/messages`.
 ```json
-{ "message": "My AcmeVPN fails with ERR_VPN_401.", "model_preference": "auto" }
+{ "message": "My AcmeVPN fails with ERR_VPN_401.", "turn_id": "ceb53123-1ffc-4e46-b8ae-72582bb3da23" }
 ```
-Turn 2 (same `conversation_id`, same server-derived `thread_id`):
+Send the follow-up to the same conversation with a new `turn_id`. Reuse a turn ID only when retrying that turn.
 ```json
-{ "message": "For that same error, how long must I wait before retrying MFA?", "model_preference": "auto" }
+{ "message": "For that same error, how long must I wait before retrying MFA?", "turn_id": "33cb48cd-b043-4b97-9867-5e629b666070" }
 ```
-Response (`ChatMessageOut`, with `workflow_trace: null` for `employee` role):
+The API returns `ChatMessageOut`. Employees receive `workflow_trace: null`.
 ```json
 {
   "id": "msg-...",
@@ -76,17 +76,15 @@ Response (`ChatMessageOut`, with `workflow_trace: null` for `employee` role):
   "content": "Wait 60 seconds before retrying your MFA push...",
   "source_used": "private_kb",
   "verification_status": "verified",
-  "citations": [{ "source_type": "private_kb", "title": "VPN Troubleshooting Guide", "page_number": 1 }]
+  "citations": [{ "source_type": "private_kb", "title": "VPN Troubleshooting Guide", "page_number": 1 }],
+  "workflow_trace": null
 }
 ```
 
 ### Expected SSE Events & UI Handling
-1. **KB Success (`event: progress` → `event: complete`)**:
-   - SSE emits `validating` → `routing` → `searching_kb` → `grading_kb` → `generating` → `verifying` → `complete`.
-   - **UI**: Shows blue `Private Knowledge Base` source chip, `Verified` badge, expandable source citations, and `View Trace` (redacted for employees).
-2. **Web or Weak-Evidence Fallback (`event: progress` → `event: complete`)**:
-   - Eligible public query emits `searching_web` → `grading_web` → `complete` (`source_used: "public_web"` with web links). Weak/missing internal KB emits `fallback` → `complete` (`source_used: "insufficient_evidence"` or `"degraded"` with `ticket_draft`).
-   - **UI**: Distinguishes completed fallback from a failed request using an amber `Needs IT Ticket` / `Degraded Mode` badge and renders the editable ticket draft card without showing an error alert.
-3. **Unexpected Failure (`event: error`)**:
-   - Backend rolls back and emits sanitized `event: error` with `{"detail": "Unable to complete the support response right now. Please retry."}` (no raw exceptions or secrets).
-   - **UI**: Reconciles (removes) the unsaved optimistic user message, restores the typed prompt in the composer, and displays a red `Request failed` alert with a **Retry** button.
+
+1. A KB success streams `validating`, `routing`, `searching_kb`, `grading_evidence`, `generating`, and `verifying` progress, then emits `event: complete` with the response above. The UI shows `Company IT Guides`, `Verified Answer`, and expandable citations. Employees see progress and receive `workflow_trace: null` in the saved message.
+2. Eligible public queries can complete with `source_used: "public_web"` and source links. Partial evidence carries `verification_status: "partially_supported"`. Weak internal evidence can complete with `source_used: "insufficient_evidence"` and a ticket draft for review. Model or search failures can complete with `source_used: "degraded"` and availability guidance. The UI displays completed fallback messages in the thread.
+3. An unexpected failure rolls back and emits `event: error` with a generic `detail` and `request_id`. The UI removes the optimistic user message and offers **Retry**. A retry uses the original `turn_id` so the API can return the existing reply if the first response was lost after commit.
+
+Run the backend suite from `backend` with `APP_ENV=test` and `python -m pytest -q`. The agent tests use fake LLM and web adapters with deterministic local retrieval.

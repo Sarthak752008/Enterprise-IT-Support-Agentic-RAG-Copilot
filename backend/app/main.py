@@ -4,6 +4,8 @@ from contextlib import asynccontextmanager
 import threading
 
 from fastapi import FastAPI, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
@@ -69,6 +71,18 @@ def create_app() -> FastAPI:
             status_code=500,
             content={
                 "detail": "An unexpected internal error occurred.",
+                "request_id": get_request_id(),
+            },
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def _safe_chat_validation(request: Request, exc: RequestValidationError) -> JSONResponse:
+        if not request.url.path.startswith(f"{settings.api_v1_prefix}/chat/"):
+            return await request_validation_exception_handler(request, exc)
+        return JSONResponse(
+            status_code=422,
+            content={
+                "detail": [{key: error[key] for key in ("loc", "msg", "type")} for error in exc.errors()],
                 "request_id": get_request_id(),
             },
         )

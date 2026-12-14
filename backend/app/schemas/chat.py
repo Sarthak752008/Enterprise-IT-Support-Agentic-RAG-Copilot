@@ -2,6 +2,7 @@
 
 from datetime import datetime
 from typing import Any, Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -47,6 +48,7 @@ class ChatMessageRequest(BaseModel):
 
     message: str = Field(min_length=1, max_length=4000)
     model_preference: Literal["auto", "groq", "gemini", "ollama"] = "auto"
+    turn_id: UUID | None = None
 
     @field_validator("message")
     @classmethod

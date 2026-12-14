@@ -1,6 +1,7 @@
 """Durable SQLAlchemy-backed LangGraph checkpointer (SQLite & PostgreSQL)."""
 
 from collections.abc import Iterator, Sequence
+from contextlib import nullcontext
 import threading
 from typing import Any
 
@@ -12,6 +13,7 @@ from langgraph.checkpoint.base import (
     CheckpointMetadata,
     CheckpointTuple,
 )
+from langgraph.checkpoint.memory import InMemorySaver
 from sqlalchemy import delete, desc, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
@@ -116,6 +118,8 @@ class SQLAlchemyCheckpointSaver(BaseCheckpointSaver):
         checkpoint: Checkpoint,
         metadata: CheckpointMetadata,
         new_versions: ChannelVersions,
+        *,
+        transaction: Session | None = None,
     ) -> RunnableConfig:
         configurable = config.get("configurable", {})
         thread_id = str(configurable["thread_id"])
@@ -126,7 +130,8 @@ class SQLAlchemyCheckpointSaver(BaseCheckpointSaver):
         ckpt_type, ckpt_blob = self.serde.dumps_typed(checkpoint)
         meta_type, meta_blob = self.serde.dumps_typed(metadata)
 
-        with self._lock, Session(self.engine, autoflush=False) as session:
+        session_context = nullcontext(transaction) if transaction is not None else Session(self.engine, autoflush=False)
+        with self._lock, session_context as session:
             existing = session.scalars(
                 select(LangGraphCheckpoint).where(
                     LangGraphCheckpoint.thread_id == thread_id,
@@ -152,7 +157,8 @@ class SQLAlchemyCheckpointSaver(BaseCheckpointSaver):
                 existing.checkpoint_blob = ckpt_blob
                 existing.metadata_type = meta_type
                 existing.metadata_blob = meta_blob
-            session.commit()
+            if transaction is None:
+                session.commit()
 
         return {
             "configurable": {
@@ -251,10 +257,11 @@ class SQLAlchemyCheckpointSaver(BaseCheckpointSaver):
                         continue
                 yield tup
 
-    def delete_thread(self, thread_id: str) -> None:
+    def delete_thread(self, thread_id: str, *, transaction: Session | None = None) -> None:
         """Delete all persisted checkpoints and pending writes for a thread_id."""
         tid = str(thread_id)
-        with self._lock, Session(self.engine, autoflush=False) as session:
+        session_context = nullcontext(transaction) if transaction is not None else Session(self.engine, autoflush=False)
+        with self._lock, session_context as session:
             session.execute(
                 delete(LangGraphCheckpointWrite).where(
                     LangGraphCheckpointWrite.thread_id == tid
@@ -263,4 +270,45 @@ class SQLAlchemyCheckpointSaver(BaseCheckpointSaver):
             session.execute(
                 delete(LangGraphCheckpoint).where(LangGraphCheckpoint.thread_id == tid)
             )
-            session.commit()
+            if transaction is None:
+                session.commit()
+
+
+class CopilotTurnSaver(InMemorySaver):
+    """Resume from the last committed turn and keep intermediate work in memory."""
+
+    def __init__(self, durable: SQLAlchemyCheckpointSaver, previous: CheckpointTuple | None) -> None:
+        super().__init__(serde=durable.serde)
+        self._durable = durable
+        self._previous = previous
+
+    def get_tuple(self, config: RunnableConfig) -> CheckpointTuple | None:
+        local = super().get_tuple(config)
+        if local is not None or self._previous is None:
+            return local
+        requested = config["configurable"]
+        previous = self._previous.config["configurable"]
+        if (
+            requested["thread_id"] == previous["thread_id"]
+            and requested.get("checkpoint_ns", "") == previous.get("checkpoint_ns", "")
+            and requested.get("checkpoint_id") in (None, previous["checkpoint_id"])
+        ):
+            return self._previous
+        return None
+
+    def persist_completed_turn(self, config: RunnableConfig, db: Session) -> None:
+        completed = super().get_tuple(config)
+        if completed is None:
+            raise RuntimeError("Completed chat turn is missing its checkpoint")
+        history = completed.checkpoint["channel_values"].get("conversation_history", [])
+        checkpoint = {
+            **completed.checkpoint,
+            "channel_values": {"conversation_history": history},
+        }
+        self._durable.put(
+            self._previous.config if self._previous is not None else config,
+            checkpoint,
+            {"source": "loop", "step": completed.metadata["step"]},
+            {},
+            transaction=db,
+        )

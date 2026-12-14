@@ -474,13 +474,14 @@ export const apiClient = {
   sendChatMessage(
     conversationId: string,
     message: string,
-    modelPreference: ModelPreference = "auto"
+    modelPreference: ModelPreference = "auto",
+    turnId?: string
   ): Promise<ChatMessage> {
     return apiRequest<ChatMessage>(
       `/api/v1/chat/conversations/${conversationId}/messages`,
       {
         method: "POST",
-        body: JSON.stringify({ message, model_preference: modelPreference }),
+        body: JSON.stringify({ message, model_preference: modelPreference, turn_id: turnId }),
       }
     );
   },
@@ -508,7 +509,8 @@ export const apiClient = {
     conversationId: string,
     message: string,
     onProgress: (stage: string, text: string) => void,
-    modelPreference: ModelPreference = "auto"
+    modelPreference: ModelPreference = "auto",
+    turnId?: string
   ): Promise<ChatMessage> {
     const headers = new Headers({ "Content-Type": "application/json" });
     if (inMemoryAccessToken) {
@@ -520,11 +522,11 @@ export const apiClient = {
         method: "POST",
         headers,
         credentials: "include",
-        body: JSON.stringify({ message, model_preference: modelPreference }),
+        body: JSON.stringify({ message, model_preference: modelPreference, turn_id: turnId }),
       }
     );
     if (!response.ok || !response.body) {
-      return apiClient.sendChatMessage(conversationId, message, modelPreference);
+      return apiClient.sendChatMessage(conversationId, message, modelPreference, turnId);
     }
 
     const reader = response.body.getReader();

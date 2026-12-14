@@ -7,14 +7,15 @@ import re
 import threading
 import time
 from typing import Any
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
 from fastapi.responses import PlainTextResponse, StreamingResponse
-from langgraph.checkpoint.base import BaseCheckpointSaver
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from app.agents.cache import CachedResponse, shared_response_cache
-from app.agents.checkpointer import SQLAlchemyCheckpointSaver
+from app.agents.checkpointer import CopilotTurnSaver, SQLAlchemyCheckpointSaver
 from app.agents.graph import build_copilot_graph
 from app.agents.llm import (
     LLMProvider,
@@ -27,6 +28,8 @@ from app.agents.tavily_client import TavilySearchClient
 from app.api.routes.approvals import compute_approval_hash, serialize_approval
 from app.api.routes.knowledge import get_hybrid_retriever
 from app.auth.dependencies import get_current_user
+from app.core.middleware import get_request_id
+from app.core.redaction import redact_sensitive_secrets as _redact_sensitive_secrets
 from app.database.session import get_db
 from app.models.approval import ActionApproval
 from app.models.conversation import ChatMessage, Conversation
@@ -63,13 +66,13 @@ def get_tavily_client() -> TavilySearchClient:
 def get_checkpointer(
     request: Request,
     db: Session = Depends(get_db),
-) -> BaseCheckpointSaver:
+) -> SQLAlchemyCheckpointSaver:
     """Return the app-lifespan durable checkpointer, or create one bound to the active DB."""
     saver = getattr(request.app.state, "checkpointer", None)
-    if saver is None:
-        saver = SQLAlchemyCheckpointSaver(db.get_bind())
-        request.app.state.checkpointer = saver
-    return saver
+    bind = db.get_bind()
+    if saver is not None and saver.engine is bind:
+        return saver
+    return SQLAlchemyCheckpointSaver(bind)
 
 
 def _derive_thread_id(user: User, conv: Conversation) -> str:
@@ -103,20 +106,6 @@ def _get_owned_conversation(db: Session, conversation_id: str, user: User) -> Co
     return conv
 
 
-def _redact_sensitive_secrets(text: str) -> tuple[str, bool]:
-    """Redact accidental passwords, PINs, OTPs, bearer tokens, API keys, cards, or SSNs."""
-    redacted = re.sub(
-        r"(?i)\b(password|passwd|pwd|passcode|pin|otp|mfa\s*code|secret|token|api[\s_-]*key)\b(\s+(?:is|was|:|=)\s+|\s*[:=]\s*)(\S+)",
-        r"\1\2[REDACTED]",
-        text,
-    )
-    redacted = re.sub(r"\b(gsk_[A-Za-z0-9]{12,}|sk-[A-Za-z0-9_-]{16,})\b", "[REDACTED_KEY]", redacted)
-    redacted = re.sub(r"(?i)\bBearer\s+[A-Za-z0-9._-]{16,}\b", "Bearer [REDACTED]", redacted)
-    redacted = re.sub(r"\b(?:\d{4}[ -]?){3}\d{1,4}\b", "[REDACTED_CARD]", redacted)
-    redacted = re.sub(r"\b\d{3}-\d{2}-\d{4}\b", "[REDACTED_SSN]", redacted)
-    return redacted, redacted != text
-
-
 _FOLLOW_UP = re.compile(
     r"\b(?:that (?:same |last |previous )?(?:error|issue|step|problem)|"
     r"the (?:same|previous|last) (?:error|issue|step|problem)|same (?:one|device)|"
@@ -148,27 +137,60 @@ def _run_copilot_turn(
     retriever: HybridRetriever,
     llm: LLMProvider,
     tavily: TavilySearchClient,
-    checkpointer: BaseCheckpointSaver | None = None,
+    checkpointer: SQLAlchemyCheckpointSaver,
+    turn_id: UUID | None = None,
     progress_cb: Any = None,
 ) -> ChatMessage:
     safe_question, was_redacted = _redact_sensitive_secrets(question.strip())
-    previous_question = ""
-    if not was_redacted and _FOLLOW_UP.search(safe_question):
-        previous = (
-            db.query(ChatMessage.content)
+    thread_id = _derive_thread_id(user, conv)
+    config = {"configurable": {"thread_id": thread_id}}
+    assistant_id = str(uuid5(NAMESPACE_URL, f"{thread_id}:{turn_id}:assistant")) if turn_id else str(uuid4())
+    if turn_id and (saved := db.get(ChatMessage, assistant_id)) is not None:
+        return saved
+
+    def commit_reply(reply: ChatMessage, saver: CopilotTurnSaver | None = None) -> ChatMessage:
+        # Reject concurrent changes to this conversation before committing a new turn.
+        now = datetime.now(timezone.utc)
+        changed = db.execute(
+            update(Conversation)
+            .where(Conversation.id == conv.id, Conversation.updated_at == conv.updated_at)
+            .values(updated_at=now, title=title)
+        )
+        if changed.rowcount != 1:
+            db.rollback()
+            if turn_id and (saved := db.get(ChatMessage, assistant_id)) is not None:
+                return saved
+            raise HTTPException(status_code=409, detail="The conversation changed. Please retry.")
+        db.add(reply)
+        if saver is not None:
+            saver.persist_completed_turn(config, db)
+        db.commit()
+        db.refresh(reply)
+        return reply
+
+    previous = checkpointer.get_tuple(config) if not was_redacted else None
+    history: list[dict[str, str]] = []
+    if not was_redacted and previous is None:
+        recent = (
+            db.query(ChatMessage.role, ChatMessage.content, ChatMessage.model_name)
             .filter(
                 ChatMessage.conversation_id == conv.id,
                 ChatMessage.organization_id == user.organization_id,
                 ChatMessage.user_id == user.id,
-                ChatMessage.role == "user",
             )
             .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
-            .limit(3)
+            .limit(12)
             .all()
         )
-        if previous:
-            previous_text = "\n".join(row[0][:400] for row in reversed(previous))
-            previous_question, _ = _redact_sensitive_secrets(previous_text)
+        history = [
+            {"role": role, "content": _redact_sensitive_secrets(content)[0][:400]}
+            for role, content, model in reversed(recent)
+            if model != "security-guard" and "[REDACTED" not in content
+        ]
+    previous_question = (
+        "\n".join(item["content"] for item in history if item["role"] == "user")
+        if _FOLLOW_UP.search(safe_question) else ""
+    )
     wants_simulation = bool(_SIMULATION_REQUEST.search(safe_question))
     user_msg = ChatMessage(
         conversation_id=conv.id,
@@ -178,14 +200,13 @@ def _run_copilot_turn(
         content=safe_question,
     )
     db.add(user_msg)
-    if conv.title == "New IT Support Chat":
-        conv.title = _derive_chat_title(safe_question)
-    db.flush()
+    title = _derive_chat_title(safe_question) if conv.title == "New IT Support Chat" else conv.title
 
     if was_redacted:
         if progress_cb:
             progress_cb("complete", "Security guard redacted sensitive credential input")
         assistant_msg = ChatMessage(
+            id=assistant_id,
             conversation_id=conv.id,
             organization_id=user.organization_id,
             user_id=user.id,
@@ -214,10 +235,7 @@ def _run_copilot_turn(
             model_name="security-guard",
             latency_ms=1,
         )
-        db.add(assistant_msg)
-        db.commit()
-        db.refresh(assistant_msg)
-        return assistant_msg
+        return commit_reply(assistant_msg)
 
     t0 = time.perf_counter()
     has_private_docs = (
@@ -238,18 +256,14 @@ def _run_copilot_turn(
         )
         .count()
     )
-    thread_id = _derive_thread_id(user, conv)
-    has_checkpoint_history = (
-        checkpointer is not None
-        and checkpointer.get_tuple({"configurable": {"thread_id": thread_id}}) is not None
-    )
     kb_fingerprint = f"v{kb_count}"
     if (
         llm.is_configured
         and user.role == UserRole.EMPLOYEE
         and not has_private_docs
         and not previous_question
-        and not has_checkpoint_history
+        and previous is None
+        and not history
         and not wants_simulation
     ):
         cached = shared_response_cache.get(user.organization_id, safe_question, kb_fingerprint)
@@ -257,6 +271,7 @@ def _run_copilot_turn(
             if progress_cb:
                 progress_cb("cache_hit", "Served verified answer from response cache...")
             cached_msg = ChatMessage(
+                id=assistant_id,
                 conversation_id=conv.id,
                 organization_id=user.organization_id,
                 user_id=user.id,
@@ -272,21 +287,18 @@ def _run_copilot_turn(
                 model_name=f"cache ({cached.model_name})",
                 latency_ms=max(1, int((time.perf_counter() - t0) * 1000)),
             )
-            db.add(cached_msg)
-            db.commit()
-            db.refresh(cached_msg)
-            return cached_msg
+            return commit_reply(cached_msg)
 
+    turn_saver = CopilotTurnSaver(checkpointer, previous)
     graph = build_copilot_graph(
         db=db,
         retriever=retriever,
         llm=llm,
         tavily=tavily,
-        checkpointer=checkpointer,
+        checkpointer=turn_saver,
         progress_cb=progress_cb,
     )
-    final_state = graph.invoke(
-        {
+    turn_input = {
             "organization_id": user.organization_id,
             "user_id": user.id,
             "user_role": user.role.value,
@@ -297,9 +309,10 @@ def _run_copilot_turn(
             "workflow_trace": [],
             "prompt_tokens": 0,
             "completion_tokens": 0,
-        },
-        config={"configurable": {"thread_id": thread_id}},
-    )
+    }
+    if history:
+        turn_input["conversation_history"] = history
+    final_state = graph.invoke(turn_input, config=config)
     latency_ms = int((time.perf_counter() - t0) * 1000)
 
     answer_text = str(final_state.get("answer") or "")
@@ -317,6 +330,7 @@ def _run_copilot_turn(
                 f"This demo scenario illustrates a possible cause. {diag['finding']}"
             )
             approval_row = ActionApproval(
+                id=str(uuid4()),
                 organization_id=user.organization_id,
                 user_id=user.id,
                 conversation_id=conv.id,
@@ -329,10 +343,10 @@ def _run_copilot_turn(
                 expires_at=datetime.now(timezone.utc) + timedelta(minutes=15),
             )
             db.add(approval_row)
-            db.flush()
             approval_id = approval_row.id
 
     assistant_msg = ChatMessage(
+        id=assistant_id,
         conversation_id=conv.id,
         organization_id=user.organization_id,
         user_id=user.id,
@@ -354,14 +368,14 @@ def _run_copilot_turn(
         completion_tokens=final_state.get("completion_tokens") or None,
         latency_ms=latency_ms,
     )
-    db.add(assistant_msg)
-    db.commit()
-    db.refresh(assistant_msg)
+    assistant_msg = commit_reply(assistant_msg, turn_saver)
 
     if (
         llm.is_configured
         and not has_private_docs
         and not previous_question
+        and previous is None
+        and not history
         and not wants_simulation
         and approval_id is None
         and not assistant_msg.ticket_draft
@@ -454,7 +468,7 @@ async def create_conversation(
 async def delete_all_conversations(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
-    checkpointer: BaseCheckpointSaver = Depends(get_checkpointer),
+    checkpointer: SQLAlchemyCheckpointSaver = Depends(get_checkpointer),
 ) -> MessageResponse:
     """Delete all conversations owned by the current user."""
     convs = (
@@ -469,6 +483,9 @@ async def delete_all_conversations(
     thread_ids = [_derive_thread_id(current_user, conv) for conv in convs]
     for conv in convs:
         db.delete(conv)
+    db.flush()
+    for thread_id in thread_ids:
+        checkpointer.delete_thread(thread_id, transaction=db)
     record_audit_event(
         db,
         organization_id=current_user.organization_id,
@@ -480,8 +497,6 @@ async def delete_all_conversations(
         details={"deleted_count": count},
         commit=True,
     )
-    for tid in thread_ids:
-        checkpointer.delete_thread(tid)
     return MessageResponse(detail=f"Deleted {count} conversation(s)")
 
 
@@ -629,13 +644,15 @@ async def delete_conversation(
     conversation_id: str,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
-    checkpointer: BaseCheckpointSaver = Depends(get_checkpointer),
+    checkpointer: SQLAlchemyCheckpointSaver = Depends(get_checkpointer),
 ) -> MessageResponse:
     """Delete an owned conversation and its messages."""
     conv = _get_owned_conversation(db, conversation_id, current_user)
     title = conv.title
     thread_id = _derive_thread_id(current_user, conv)
     db.delete(conv)
+    db.flush()
+    checkpointer.delete_thread(thread_id, transaction=db)
     record_audit_event(
         db,
         organization_id=current_user.organization_id,
@@ -647,7 +664,6 @@ async def delete_conversation(
         details={"title": title},
         commit=True,
     )
-    checkpointer.delete_thread(thread_id)
     return MessageResponse(detail="Conversation deleted")
 
 
@@ -677,7 +693,7 @@ async def send_chat_message(
     retriever: HybridRetriever = Depends(get_hybrid_retriever),
     llm: LLMProvider = Depends(get_llm_provider),
     tavily: TavilySearchClient = Depends(get_tavily_client),
-    checkpointer: BaseCheckpointSaver = Depends(get_checkpointer),
+    checkpointer: SQLAlchemyCheckpointSaver = Depends(get_checkpointer),
 ) -> ChatMessageOut:
     """Execute the LangGraph Agentic RAG workflow and persist the response."""
     conv = _get_owned_conversation(db, conversation_id, current_user)
@@ -692,6 +708,7 @@ async def send_chat_message(
         llm=llm,
         tavily=tavily,
         checkpointer=checkpointer,
+        turn_id=payload.turn_id,
     )
     return _serialize_message(assistant_msg, current_user, db)
 
@@ -705,13 +722,14 @@ async def stream_chat_message(
     retriever: HybridRetriever = Depends(get_hybrid_retriever),
     llm: LLMProvider = Depends(get_llm_provider),
     tavily: TavilySearchClient = Depends(get_tavily_client),
-    checkpointer: BaseCheckpointSaver = Depends(get_checkpointer),
+    checkpointer: SQLAlchemyCheckpointSaver = Depends(get_checkpointer),
 ) -> StreamingResponse:
     """Stream safe progress events via SSE and emit the final persisted message."""
     conv = _get_owned_conversation(db, conversation_id, current_user)
     if isinstance(llm, MultiModelLLMProvider) and payload.model_preference:
         llm = MultiModelLLMProvider(routing_mode=payload.model_preference)
     event_queue: queue.Queue[dict[str, Any] | None] = queue.Queue()
+    request_id = get_request_id()
 
     def _progress(stage: str, message: str) -> None:
         event_queue.put({"event": "progress", "data": {"stage": stage, "message": message}})
@@ -727,6 +745,7 @@ async def stream_chat_message(
                 llm=llm,
                 tavily=tavily,
                 checkpointer=checkpointer,
+                turn_id=payload.turn_id,
                 progress_cb=_progress,
             )
             serialized = _serialize_message(msg, current_user, db).model_dump(mode="json")
@@ -736,7 +755,10 @@ async def stream_chat_message(
             event_queue.put(
                 {
                     "event": "error",
-                    "data": {"detail": "Unable to complete the support response right now. Please retry."},
+                    "data": {
+                        "detail": "Unable to complete the support response right now. Please retry.",
+                        "request_id": request_id,
+                    },
                 }
             )
         finally:
@@ -773,7 +795,7 @@ async def analyze_screenshot_message(
     retriever: HybridRetriever = Depends(get_hybrid_retriever),
     llm: LLMProvider = Depends(get_llm_provider),
     tavily: TavilySearchClient = Depends(get_tavily_client),
-    checkpointer: BaseCheckpointSaver = Depends(get_checkpointer),
+    checkpointer: SQLAlchemyCheckpointSaver = Depends(get_checkpointer),
 ) -> ChatMessageOut:
     """Analyze an uploaded IT error screenshot with multimodal vision and run Agentic RAG."""
     conv = _get_owned_conversation(db, conversation_id, current_user)
@@ -810,7 +832,7 @@ async def analyze_screenshot_message(
     except LLMProviderError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"Multimodal vision analysis unavailable: {exc}",
+            detail="Multimodal vision analysis is temporarily unavailable.",
         ) from exc
 
     user_q = question.strip() or "Please diagnose this IT error screenshot."
