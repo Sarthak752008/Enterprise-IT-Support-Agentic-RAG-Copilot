@@ -51,3 +51,42 @@ npm run typecheck
 npm run build
 npm run dev
 ```
+
+## Persistent Multi-Turn Conversations (Checkpointer & `thread_id`)
+
+- **Checkpointer Backend**: `SQLAlchemyCheckpointSaver` (`backend/app/agents/checkpointer.py`) persists LangGraph checkpoints and pending writes in `langgraph_checkpoints` and `langgraph_checkpoint_writes` (migration `0010_m8_langgraph_checkpoints`) using the application's existing SQLAlchemy `Engine` (SQLite locally, PostgreSQL in Docker/Render). It is initialized during FastAPI `_lifespan` (`app.state.checkpointer`) and injected into `build_copilot_graph()`.
+- **Server-Derived `thread_id`**: `_derive_thread_id(user, conv)` computes `"{organization_id}:{user_id}:{conversation_id}"` after `_get_owned_conversation` ownership verification. Deleting one or all conversations invokes `checkpointer.delete_thread(thread_id)`.
+- **Per-Turn State Reset**: `validate_and_load_context` resets per-turn fields (`error_code`, `intent`, `retrieved_chunks`, `citations`, `ticket_draft`, `workflow_trace`, etc.) before loading bounded, secret-redacted `conversation_history` (up to 6 turns) so stale errors or drafts never leak across turns.
+
+### Same-Conversation Request / Response Example
+Turn 1 (`POST /api/v1/chat/conversations/{conversation_id}/messages`):
+```json
+{ "message": "My AcmeVPN fails with ERR_VPN_401.", "model_preference": "auto" }
+```
+Turn 2 (same `conversation_id`, same server-derived `thread_id`):
+```json
+{ "message": "For that same error, how long must I wait before retrying MFA?", "model_preference": "auto" }
+```
+Response (`ChatMessageOut`, with `workflow_trace: null` for `employee` role):
+```json
+{
+  "id": "msg-...",
+  "conversation_id": "...",
+  "role": "assistant",
+  "content": "Wait 60 seconds before retrying your MFA push...",
+  "source_used": "private_kb",
+  "verification_status": "verified",
+  "citations": [{ "source_type": "private_kb", "title": "VPN Troubleshooting Guide", "page_number": 1 }]
+}
+```
+
+### Expected SSE Events & UI Handling
+1. **KB Success (`event: progress` → `event: complete`)**:
+   - SSE emits `validating` → `routing` → `searching_kb` → `grading_kb` → `generating` → `verifying` → `complete`.
+   - **UI**: Shows blue `Private Knowledge Base` source chip, `Verified` badge, expandable source citations, and `View Trace` (redacted for employees).
+2. **Web or Weak-Evidence Fallback (`event: progress` → `event: complete`)**:
+   - Eligible public query emits `searching_web` → `grading_web` → `complete` (`source_used: "public_web"` with web links). Weak/missing internal KB emits `fallback` → `complete` (`source_used: "insufficient_evidence"` or `"degraded"` with `ticket_draft`).
+   - **UI**: Distinguishes completed fallback from a failed request using an amber `Needs IT Ticket` / `Degraded Mode` badge and renders the editable ticket draft card without showing an error alert.
+3. **Unexpected Failure (`event: error`)**:
+   - Backend rolls back and emits sanitized `event: error` with `{"detail": "Unable to complete the support response right now. Please retry."}` (no raw exceptions or secrets).
+   - **UI**: Reconciles (removes) the unsaved optimistic user message, restores the typed prompt in the composer, and displays a red `Request failed` alert with a **Retry** button.

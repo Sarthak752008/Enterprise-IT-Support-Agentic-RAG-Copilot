@@ -90,6 +90,7 @@ export default function EmployeeSupportPage() {
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
+  const [failedPrompt, setFailedPrompt] = useState<string | null>(null);
   const [progressText, setProgressText] = useState<string | null>(null);
   const [liveTraceEvents, setLiveTraceEvents] = useState<LiveTraceEvent[]>([]);
   const [sending, setSending] = useState(false);
@@ -268,7 +269,9 @@ export default function EmployeeSupportPage() {
       },
     ]);
     setError(null);
+    setFailedPrompt(null);
 
+    const tempId = `temp-${Date.now()}`;
     try {
       let convId = activeConvId;
       if (!convId) {
@@ -280,7 +283,7 @@ export default function EmployeeSupportPage() {
 
       const safePreview = redactSensitivePreview(text);
       const optimisticUserMsg: ChatMessage = {
-        id: `temp-${Date.now()}`,
+        id: tempId,
         conversation_id: convId,
         role: "user",
         content: safePreview,
@@ -323,8 +326,12 @@ export default function EmployeeSupportPage() {
       const updatedConvs = await apiClient.listConversations();
       setConversations(updatedConvs);
     } catch (err) {
+      // Reconcile unsaved optimistic user message so user can retry safely without duplicate/phantom turns.
+      setMessages((prev) => prev.filter((m) => m.id !== tempId));
+      if (!textOverride) setInput(text);
+      setFailedPrompt(text);
       const msg =
-        err instanceof ApiError ? err.detail : "Failed to get AI response.";
+        err instanceof ApiError ? err.detail : "Failed to get AI response. Please retry.";
       setError(msg);
       notify(msg, "error");
     } finally {
@@ -706,7 +713,14 @@ export default function EmployeeSupportPage() {
                     >
                       {msg.role === "assistant" && msg.source_used ? (
                         <div className="mb-2 flex flex-wrap items-center gap-2 text-[11px]">
-                          <span className="inline-flex items-center gap-1 rounded border border-blue-200 bg-blue-50 px-2 py-0.5 font-medium text-blue-700">
+                          <span
+                            className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 font-medium ${
+                              msg.source_used === "insufficient_evidence" ||
+                              msg.source_used === "degraded"
+                                ? "border-amber-200 bg-amber-50 text-amber-800"
+                                : "border-blue-200 bg-blue-50 text-blue-700"
+                            }`}
+                          >
                             <Sparkles className="h-3 w-3" />
                             {SOURCE_LABELS[msg.source_used] ?? msg.source_used}
                           </span>
@@ -915,6 +929,27 @@ export default function EmployeeSupportPage() {
                     <p className="font-medium">AI Copilot is working...</p>
                     <p className="text-blue-700">{progressText}</p>
                   </div>
+                </div>
+              ) : null}
+              {error ? (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-900 flex items-center justify-between gap-3"
+                >
+                  <div>
+                    <p className="font-semibold">Request failed</p>
+                    <p className="text-red-700">{error}</p>
+                  </div>
+                  {failedPrompt ? (
+                    <button
+                      type="button"
+                      onClick={() => handleSend(failedPrompt)}
+                      disabled={sending}
+                      className="shrink-0 rounded border border-red-300 bg-white px-2.5 py-1 text-xs font-medium text-red-800 hover:bg-red-100 disabled:opacity-50"
+                    >
+                      Retry
+                    </button>
+                  ) : null}
                 </div>
               ) : null}
               <div ref={messagesEndRef} />

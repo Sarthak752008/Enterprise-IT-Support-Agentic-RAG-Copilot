@@ -8,11 +8,13 @@ import threading
 import time
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
 from fastapi.responses import PlainTextResponse, StreamingResponse
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from sqlalchemy.orm import Session
 
 from app.agents.cache import CachedResponse, shared_response_cache
+from app.agents.checkpointer import SQLAlchemyCheckpointSaver
 from app.agents.graph import build_copilot_graph
 from app.agents.llm import (
     LLMProvider,
@@ -56,6 +58,22 @@ def get_llm_provider() -> LLMProvider:
 def get_tavily_client() -> TavilySearchClient:
     """Dependency provider for TavilySearchClient (overridable in tests)."""
     return TavilySearchClient()
+
+
+def get_checkpointer(
+    request: Request,
+    db: Session = Depends(get_db),
+) -> BaseCheckpointSaver:
+    """Return the app-lifespan durable checkpointer, or create one bound to the active DB."""
+    saver = getattr(request.app.state, "checkpointer", None)
+    if saver is None:
+        saver = SQLAlchemyCheckpointSaver(db.get_bind())
+        request.app.state.checkpointer = saver
+    return saver
+
+
+def _derive_thread_id(user: User, conv: Conversation) -> str:
+    return f"{user.organization_id}:{user.id}:{conv.id}"
 
 
 def _serialize_message(msg: ChatMessage, user: User, db: Session | None = None) -> ChatMessageOut:
@@ -128,6 +146,7 @@ def _run_copilot_turn(
     retriever: HybridRetriever,
     llm: LLMProvider,
     tavily: TavilySearchClient,
+    checkpointer: BaseCheckpointSaver | None = None,
     progress_cb: Any = None,
 ) -> ChatMessage:
     safe_question, was_redacted = _redact_sensitive_secrets(question.strip())
@@ -217,12 +236,18 @@ def _run_copilot_turn(
         )
         .count()
     )
+    thread_id = _derive_thread_id(user, conv)
+    has_checkpoint_history = (
+        checkpointer is not None
+        and checkpointer.get_tuple({"configurable": {"thread_id": thread_id}}) is not None
+    )
     kb_fingerprint = f"v{kb_count}"
     if (
         llm.is_configured
         and user.role == UserRole.EMPLOYEE
         and not has_private_docs
         and not previous_question
+        and not has_checkpoint_history
         and not wants_simulation
     ):
         cached = shared_response_cache.get(user.organization_id, safe_question, kb_fingerprint)
@@ -255,9 +280,9 @@ def _run_copilot_turn(
         retriever=retriever,
         llm=llm,
         tavily=tavily,
+        checkpointer=checkpointer,
         progress_cb=progress_cb,
     )
-    thread_id = f"{user.organization_id}:{user.id}:{conv.id}"
     final_state = graph.invoke(
         {
             "organization_id": user.organization_id,
@@ -427,6 +452,7 @@ async def create_conversation(
 async def delete_all_conversations(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    checkpointer: BaseCheckpointSaver = Depends(get_checkpointer),
 ) -> MessageResponse:
     """Delete all conversations owned by the current user."""
     convs = (
@@ -438,6 +464,7 @@ async def delete_all_conversations(
         .all()
     )
     count = len(convs)
+    thread_ids = [_derive_thread_id(current_user, conv) for conv in convs]
     for conv in convs:
         db.delete(conv)
     record_audit_event(
@@ -451,6 +478,8 @@ async def delete_all_conversations(
         details={"deleted_count": count},
         commit=True,
     )
+    for tid in thread_ids:
+        checkpointer.delete_thread(tid)
     return MessageResponse(detail=f"Deleted {count} conversation(s)")
 
 
@@ -598,10 +627,12 @@ async def delete_conversation(
     conversation_id: str,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    checkpointer: BaseCheckpointSaver = Depends(get_checkpointer),
 ) -> MessageResponse:
     """Delete an owned conversation and its messages."""
     conv = _get_owned_conversation(db, conversation_id, current_user)
     title = conv.title
+    thread_id = _derive_thread_id(current_user, conv)
     db.delete(conv)
     record_audit_event(
         db,
@@ -614,6 +645,7 @@ async def delete_conversation(
         details={"title": title},
         commit=True,
     )
+    checkpointer.delete_thread(thread_id)
     return MessageResponse(detail="Conversation deleted")
 
 
@@ -643,6 +675,7 @@ async def send_chat_message(
     retriever: HybridRetriever = Depends(get_hybrid_retriever),
     llm: LLMProvider = Depends(get_llm_provider),
     tavily: TavilySearchClient = Depends(get_tavily_client),
+    checkpointer: BaseCheckpointSaver = Depends(get_checkpointer),
 ) -> ChatMessageOut:
     """Execute the LangGraph Agentic RAG workflow and persist the response."""
     conv = _get_owned_conversation(db, conversation_id, current_user)
@@ -656,6 +689,7 @@ async def send_chat_message(
         retriever=retriever,
         llm=llm,
         tavily=tavily,
+        checkpointer=checkpointer,
     )
     return _serialize_message(assistant_msg, current_user, db)
 
@@ -669,6 +703,7 @@ async def stream_chat_message(
     retriever: HybridRetriever = Depends(get_hybrid_retriever),
     llm: LLMProvider = Depends(get_llm_provider),
     tavily: TavilySearchClient = Depends(get_tavily_client),
+    checkpointer: BaseCheckpointSaver = Depends(get_checkpointer),
 ) -> StreamingResponse:
     """Stream safe progress events via SSE and emit the final persisted message."""
     conv = _get_owned_conversation(db, conversation_id, current_user)
@@ -689,12 +724,19 @@ async def stream_chat_message(
                 retriever=retriever,
                 llm=llm,
                 tavily=tavily,
+                checkpointer=checkpointer,
                 progress_cb=_progress,
             )
             serialized = _serialize_message(msg, current_user, db).model_dump(mode="json")
             event_queue.put({"event": "complete", "data": serialized})
-        except Exception as exc:
-            event_queue.put({"event": "error", "data": {"detail": str(exc)}})
+        except Exception:
+            db.rollback()
+            event_queue.put(
+                {
+                    "event": "error",
+                    "data": {"detail": "Unable to complete the support response right now. Please retry."},
+                }
+            )
         finally:
             event_queue.put(None)
 
@@ -729,6 +771,7 @@ async def analyze_screenshot_message(
     retriever: HybridRetriever = Depends(get_hybrid_retriever),
     llm: LLMProvider = Depends(get_llm_provider),
     tavily: TavilySearchClient = Depends(get_tavily_client),
+    checkpointer: BaseCheckpointSaver = Depends(get_checkpointer),
 ) -> ChatMessageOut:
     """Analyze an uploaded IT error screenshot with multimodal vision and run Agentic RAG."""
     conv = _get_owned_conversation(db, conversation_id, current_user)
@@ -781,6 +824,7 @@ async def analyze_screenshot_message(
         retriever=retriever,
         llm=llm,
         tavily=tavily,
+        checkpointer=checkpointer,
     )
     return _serialize_message(assistant_msg, current_user, db)
 

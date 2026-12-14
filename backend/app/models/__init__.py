@@ -2,6 +2,7 @@
 
 from app.models.approval import ActionApproval
 from app.models.audit import AuditLog
+from app.models.checkpoint import LangGraphCheckpoint, LangGraphCheckpointWrite
 from app.models.conversation import ChatMessage, Conversation
 from app.models.document import (
     AccessScope,
@@ -51,4 +52,6 @@ __all__ = [
     "TicketStatus",
     "VisibilityScope",
     "AuditLog",
+    "LangGraphCheckpoint",
+    "LangGraphCheckpointWrite",
 ]

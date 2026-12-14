@@ -17,13 +17,17 @@ from app.api.routes.tickets import router as tickets_router
 from app.api.routes.users import router as users_router
 from app.core.config import get_settings
 from app.core.middleware import SecurityAndCorrelationMiddleware, get_request_id
+from app.agents.checkpointer import SQLAlchemyCheckpointSaver
+from app.database.session import engine
 from app.rag.embeddings import EmbeddingLoadError, get_default_embedding_provider
 from app.rag.reranker import get_default_reranker
 
 
 @asynccontextmanager
-async def _lifespan(_app: FastAPI):
+async def _lifespan(app_instance: FastAPI):
     settings = get_settings()
+    checkpointer = SQLAlchemyCheckpointSaver(engine)
+    app_instance.state.checkpointer = checkpointer
     if settings.app_env != "test":
         def _prewarm_embeddings() -> None:
             try:
@@ -33,7 +37,10 @@ async def _lifespan(_app: FastAPI):
 
         threading.Thread(target=_prewarm_embeddings, name="embedding-warmup", daemon=True).start()
         get_default_reranker().start_warmup()
-    yield
+    try:
+        yield
+    finally:
+        checkpointer.close()
 
 
 def create_app() -> FastAPI:

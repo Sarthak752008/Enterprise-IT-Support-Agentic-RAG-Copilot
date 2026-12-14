@@ -1043,3 +1043,221 @@ def test_p1_security_escalation_card_redaction_and_gemini_fallback(
         assert p2.json()["suggested_priority"] == "P2"
     finally:
         app.dependency_overrides.clear()
+
+
+def test_durable_checkpointer_reopen_isolation_and_stale_state_reset(
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    from app.agents.checkpointer import SQLAlchemyCheckpointSaver
+    from app.agents.graph import build_copilot_graph
+
+    class FollowUpCheckpointLLM(FakeMockLLMProvider):
+        def complete(self, **kwargs):
+            system = kwargs["system_prompt"]
+            prompt = kwargs["user_prompt"]
+            if "intent router" in system and "how long must I wait" in prompt:
+                if "ERR_VPN_401" in prompt:
+                    return LLMResult(
+                        '{"intent":"company_it_support","standalone_question":"How do I fix ERR_VPN_401 and when should I retry MFA?"}',
+                        self.model_name,
+                    )
+                return LLMResult('{"intent":"clarification_needed"}', self.model_name)
+            return super().complete(**kwargs)
+
+    retriever, users = _setup_data(db_session, tmp_path)
+    emp = users["emp1"]
+    engine = db_session.get_bind()
+
+    # 1. Turn 1 with first saver instance
+    saver1 = SQLAlchemyCheckpointSaver(engine)
+    graph1 = build_copilot_graph(
+        db=db_session,
+        retriever=retriever,
+        llm=FollowUpCheckpointLLM(),
+        tavily=FakeMockTavilyClient(configured=False),
+        checkpointer=saver1,
+    )
+    thread_a = f"{emp.organization_id}:{emp.id}:conv-a"
+    t1 = graph1.invoke(
+        {
+            "organization_id": emp.organization_id,
+            "user_id": emp.id,
+            "user_role": emp.role.value,
+            "conversation_id": "conv-a",
+            "thread_id": thread_a,
+            "original_question": "How do I fix ERR_VPN_401?",
+        },
+        config={"configurable": {"thread_id": thread_a}},
+    )
+    assert t1["source_used"] == "private_kb"
+    assert len(t1["citations"]) >= 1
+
+    # 2. Reopen a fresh saver pointing to the same DB; Turn 2 omits previous_question
+    saver2 = SQLAlchemyCheckpointSaver(engine)
+    graph2 = build_copilot_graph(
+        db=db_session,
+        retriever=retriever,
+        llm=FollowUpCheckpointLLM(),
+        tavily=FakeMockTavilyClient(configured=False),
+        checkpointer=saver2,
+    )
+    t2 = graph2.invoke(
+        {
+            "organization_id": emp.organization_id,
+            "user_id": emp.id,
+            "user_role": emp.role.value,
+            "conversation_id": "conv-a",
+            "thread_id": thread_a,
+            "original_question": "For that same error, how long must I wait before retrying MFA?",
+        },
+        config={"configurable": {"thread_id": thread_a}},
+    )
+    assert t2["source_used"] == "private_kb"
+    assert "60 seconds" in t2["answer"]
+
+    # 3. New thread starts completely clean (no leaked history from thread_a)
+    thread_b = f"{emp.organization_id}:{emp.id}:conv-b"
+    tb = graph2.invoke(
+        {
+            "organization_id": emp.organization_id,
+            "user_id": emp.id,
+            "user_role": emp.role.value,
+            "conversation_id": "conv-b",
+            "thread_id": thread_b,
+            "original_question": "For that same error, how long must I wait before retrying MFA?",
+        },
+        config={"configurable": {"thread_id": thread_b}},
+    )
+    assert tb["source_used"] == "direct_response"
+    assert tb["needs_clarification"] is True
+
+    # 4. Stale-state reset: valid greeting after INVALID_CONTEXT must not inherit error_code
+    thread_c = f"{emp.organization_id}:{emp.id}:conv-c"
+    invalid = graph2.invoke(
+        {
+            "organization_id": emp.organization_id,
+            "user_id": emp.id,
+            "user_role": emp.role.value,
+            "conversation_id": "conv-c",
+            "thread_id": thread_c,
+            "original_question": "   ",
+        },
+        config={"configurable": {"thread_id": thread_c}},
+    )
+    assert invalid["error_code"] == "INVALID_CONTEXT"
+    greeting = graph2.invoke(
+        {
+            "organization_id": emp.organization_id,
+            "user_id": emp.id,
+            "user_role": emp.role.value,
+            "conversation_id": "conv-c",
+            "thread_id": thread_c,
+            "original_question": "hello",
+        },
+        config={"configurable": {"thread_id": thread_c}},
+    )
+    assert greeting["source_used"] == "direct_response"
+    assert greeting.get("error_code") is None
+    assert greeting.get("citations") == []
+    assert greeting.get("ticket_draft") is None
+
+    # 5. Deleting thread clears persisted checkpoints
+    saver2.delete_thread(thread_a)
+    assert saver2.get_tuple({"configurable": {"thread_id": thread_a}}) is None
+
+
+def test_malformed_verifier_json_boundary_and_sanitized_sse_failure(
+    client: TestClient,
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    from app.agents.graph import build_copilot_graph
+
+    class MalformedVerifierLLM(FakeMockLLMProvider):
+        def complete(self, **kwargs):
+            if "Verify whether the draft answer is supported" in kwargs["system_prompt"]:
+                return LLMResult('{"status":"verified","reasons":42}', self.model_name)
+            return super().complete(**kwargs)
+
+    retriever, users = _setup_data(db_session, tmp_path)
+    emp = users["emp1"]
+
+    # 1. Malformed verifier output {"reasons": 42} takes safe path without TypeError
+    graph = build_copilot_graph(
+        db=db_session,
+        retriever=retriever,
+        llm=MalformedVerifierLLM(),
+        tavily=FakeMockTavilyClient(configured=False),
+    )
+    res = graph.invoke(
+        {
+            "organization_id": emp.organization_id,
+            "user_id": emp.id,
+            "user_role": emp.role.value,
+            "conversation_id": "conv-malformed",
+            "thread_id": f"{emp.organization_id}:{emp.id}:conv-malformed",
+            "original_question": "How do I fix ERR_VPN_401?",
+        },
+        config={"configurable": {"thread_id": f"{emp.organization_id}:{emp.id}:conv-malformed"}},
+    )
+    assert res["verification_status"] == "partially_supported"
+    assert isinstance(res["verification_reasons"], list)
+    assert len(res["verification_reasons"]) >= 1
+
+    # 2. API boundary: blank, 4000-char valid, 4001-char invalid, and sanitized SSE failure
+    app.dependency_overrides[get_hybrid_retriever] = lambda: retriever
+    app.dependency_overrides[get_llm_provider] = lambda: FakeMockLLMProvider()
+    app.dependency_overrides[get_tavily_client] = lambda: FakeMockTavilyClient(configured=False)
+    try:
+        emp_headers = _login(client, "emp1@m5.com")
+        conv_id = client.post(
+            "/api/v1/chat/conversations",
+            headers=emp_headers,
+            json={"title": "Boundary Check"},
+        ).json()["id"]
+
+        blank_resp = client.post(
+            f"/api/v1/chat/conversations/{conv_id}/messages",
+            headers=emp_headers,
+            json={"message": "   "},
+        )
+        assert blank_resp.status_code == 422
+
+        ok_4000 = client.post(
+            f"/api/v1/chat/conversations/{conv_id}/messages",
+            headers=emp_headers,
+            json={"message": "hello " + ("a" * 3994)},
+        )
+        assert ok_4000.status_code == 200
+        assert ok_4000.json()["workflow_trace"] is None  # Employee restriction preserved
+
+        too_long = client.post(
+            f"/api/v1/chat/conversations/{conv_id}/messages",
+            headers=emp_headers,
+            json={"message": "a" * 4001},
+        )
+        assert too_long.status_code == 422
+
+        # 3. Sanitized SSE failure must not leak raw exception or secrets
+        class ExplodingRetriever:
+            def retrieve(self, **_kwargs):
+                raise RuntimeError("INTERNAL_SECRET=sk-secret-value-1234567890")
+
+        app.dependency_overrides[get_hybrid_retriever] = lambda: ExplodingRetriever()
+        sse = client.post(
+            f"/api/v1/chat/conversations/{conv_id}/stream",
+            headers=emp_headers,
+            json={"message": "How do I fix ERR_VPN_401?"},
+        )
+        assert sse.status_code == 200
+        assert "event: error" in sse.text
+        assert "sk-secret-value-1234567890" not in sse.text
+        assert "RuntimeError" not in sse.text
+        assert "Please retry" in sse.text
+
+        # 4. Deleting conversation removes persisted checkpoints
+        del_resp = client.delete(f"/api/v1/chat/conversations/{conv_id}", headers=emp_headers)
+        assert del_resp.status_code == 200
+    finally:
+        app.dependency_overrides.clear()
